@@ -875,7 +875,7 @@ try { window.ocNorm = ocNorm; window.ocPalabras = ocPalabras; window.ocCalza = o
       <div class="stock-hero-chip chip-link" role="button" tabindex="0" data-ir="stock-pedido2" title="Las unidades de la OC 432/2026, emitida el 21-ago-2026. Todavía no están en bodega. Ábrelo para ver qué viene y cuánto de cada cosa."><span class="stock-hero-dot dot-camino"></span><b>143</b> en camino (OC 432) <span class="chip-ir">ver</span></div>
       <div class="stock-hero-chip chip-link" role="button" tabindex="0" data-ir="stock-bodega" id="heroSeparadoChip" title="Productos que siguen en bodega pero ya están separados para un proyecto. No se cuentan como disponibles. Ábrelo para ver el detalle por proyecto."><span class="stock-hero-dot dot-separado"></span><b id="heroSeparado">35</b> separadas para proyectos <span class="chip-ir">ver</span></div>
     </div>
-  </div><button class="tabbtn grp-stock active" data-tab="stock-bodega">Bodega</button><button class="tabbtn grp-stock" data-tab="stock-camino">Pedido 1er semestre (llegó)</button><button class="tabbtn grp-stock" data-tab="stock-pedido2">Pedido 2º semestre (en camino)</button><button class="tabbtn grp-stock" data-tab="stock-combinado">Combinado</button><button class="tabbtn grp-stock" data-tab="stock-porpedir">Por pedir</button><button class="tabbtn grp-stock" data-tab="stock-comparar">Comparar cotizaciones</button><button class="tabbtn grp-stock" data-tab="stock-importar">¿Qué puedo importar?</button><button class="tabbtn grp-stock" data-tab="stock-margenes">Costo y margen</button><button class="tabbtn grp-stock" data-tab="stock-vendidas">Vendidas</button></div></div>
+  </div><button class="tabbtn grp-stock active" data-tab="stock-bodega">Bodega</button><button class="tabbtn grp-stock" data-tab="stock-camino">Pedido 1er semestre (llegó)</button><button class="tabbtn grp-stock" data-tab="stock-pedido2">Pedido 2º semestre (en camino)</button><button class="tabbtn grp-stock" data-tab="stock-combinado">Combinado</button><button class="tabbtn grp-stock" data-tab="stock-porpedir">Por pedir</button><button class="tabbtn grp-stock" data-tab="stock-comparar">Comparar cotizaciones</button><button class="tabbtn grp-stock" data-tab="stock-importar">¿Qué puedo importar?</button><button class="tabbtn grp-stock" data-tab="stock-margenes">Costo y margen</button><button class="tabbtn grp-stock" data-tab="stock-vendidas">Vendidas</button><button class="tabbtn grp-stock" data-tab="stock-proyectos">Proyectos</button></div></div>
 <main>
   <section class="panel grp-stock active" id="panel-stock-bodega">
     <div class="panelhead">
@@ -2578,6 +2578,17 @@ try { window.ocNorm = ocNorm; window.ocPalabras = ocPalabras; window.ocCalza = o
       <div id="mgp-lista"></div>
       <p id="mgp-vacio" class="incluidos-vacio" style="display:none;">Ningún producto calza con la búsqueda.</p>
     </div>
+  </section>
+  <!-- Proyectos (Rayen 5-dic-2026): cotizaciones que pasan a ser proyecto seguro, para jugar con precios,
+       instalación y arreglos. Todo vive en ProyectosSalas.js; los datos quedan solo en su computador y su Drive. -->
+  <section class="panel grp-stock" id="panel-stock-proyectos">
+    <div class="panelhead">
+      <div>
+        <h2>Proyectos</h2>
+        <p class="sug">Las cotizaciones que ya son un proyecto seguro, juntas por proyecto. Cambia precios, instalación y arreglos para cuadrar con el presupuesto. No descuenta stock ni toca el CRM.</p>
+      </div>
+    </div>
+    <div id="proy-cont"><p class="incluidos-vacio">Cargando proyectos…</p></div>
   </section></main>
 
 <div id="lightbox"><img id="lightbox-img" src="" alt="" /></div>
@@ -4441,6 +4452,8 @@ function _refrescarVistasStock(){
     btnSpec.textContent = 'Especificaciones técnicas para licitación';
     btnSpec.addEventListener('click', () => _especificacionesDeCotizacion(c));
     caja.appendChild(btnSpec);
+    // «Pasar a proyecto» (ProyectosSalas.js): no descuenta stock ni toca el CRM.
+    if (window.PROY_botonEnDetalle) window.PROY_botonEnDetalle(caja, c);
     cuerpo.insertAdjacentElement('afterbegin', caja);
 
     const msgDe = () => caja.querySelector('.venta-msg');
@@ -6315,6 +6328,7 @@ function _refrescarVistasStock(){
           (VENDIDAS_SM[c.cotizacion]
             ? '<button type="button" class="cca-vendida" data-abrircotiz="' + escapeHtmlSafe(c.cotizacion) + '">Vendida — ver o deshacer</button>'
             : '<button type="button" class="cca-vender" data-abrircotiz="' + escapeHtmlSafe(c.cotizacion) + '">Marcar como vendida</button>') +
+          '<button type="button" class="cca-proyecto" data-proyectocotiz="' + escapeHtmlSafe(c.cotizacion) + '">' + escapeHtmlSafe(window.PROY_textoBotonCard ? window.PROY_textoBotonCard(c.cotizacion) : 'Pasar a proyecto') + '</button>' +
           '<button type="button" class="cca-excel" data-excelcotiz="' + escapeHtmlSafe(c.cotizacion) + '">Excel</button>' +
           '<button type="button" class="cca-spec" data-speccotiz="' + escapeHtmlSafe(c.cotizacion) + '">Specs</button>' +
         '</div>' +
@@ -6480,6 +6494,7 @@ function _refrescarVistasStock(){
       if (btn.dataset.tab === 'stock-margenes') _mgpPintar();
       if (btn.dataset.tab === 'stock-porpedir' && typeof _pintarPorPedir === 'function') _pintarPorPedir();
       if (btn.dataset.tab === 'stock-vendidas' && typeof _pintarVendidas === 'function') _pintarVendidas();
+      if (btn.dataset.tab === 'stock-proyectos' && window.PROY_pintar) window.PROY_pintar();
     });
   });
 
@@ -7735,6 +7750,7 @@ function _refrescarVistasStock(){
 <script src="SalasFichasQinera.js"></script>
 <script src="SalasRepuestos.js"></script>
 <script src="SalasACotizacion.js"></script>
+<script src="ProyectosSalas.js"></script>
 <script>
 (function(){
   "use strict";

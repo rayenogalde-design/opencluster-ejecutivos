@@ -6833,7 +6833,7 @@ async function pintarPorCerrarDash(){
     var arr=(CACHE.vMisCot||[]).filter(function(c){ return !c.cerrada; });
     window.__dv3Pipe=arr.reduce(function(s,c){ return s+(Number(c.monto)||0); },0);
     _updatePipelineMini();
-    var peso={vencido:0,pendiente:1,al_dia:2,fndr:2,sin_fecha:3};
+    var peso={vencido:0,pendiente:1,al_dia:2,fndr:2,agendada:2,sin_fecha:3};
     arr.sort(function(a,b){ var pa=(peso[a.estado_seguimiento]!=null?peso[a.estado_seguimiento]:5), pb=(peso[b.estado_seguimiento]!=null?peso[b.estado_seguimiento]:5); return pa-pb || (Number(b.monto)||0)-(Number(a.monto)||0); });
     var top=arr.slice(0,3);
     if(!top.length){ box.innerHTML=head+'<div class="dv3-empty">No tienes cotizaciones abiertas ahora.</div>'; return; }
@@ -6844,6 +6844,7 @@ async function pintarPorCerrarDash(){
       var st = estado==='vencido' ? '<span class="dv3-st" style="background:#fee2e2;color:#dc2626">Vencido</span>'
         : estado==='pendiente' ? '<span class="dv3-st" style="background:#fff4e6;color:#c2410c">Seguir</span>'
         : estado==='fndr' ? '<span class="dv3-st" style="background:#f5f3ff;color:#7c3aed">FNDR</span>'
+        : estado==='agendada' ? '<span class="dv3-st" style="background:#eff6ff;color:#1d4ed8">Agendada</span>'
         : '<span class="dv3-st" style="background:#e6f6ff;color:#0369a1">Abierta</span>';
       var amt=(Number(c.monto)>0)?fmtCLP(c.monto):'—';
       var numJS=String(c.cotizacion||'').replace(/'/g,"\\'");
@@ -9811,6 +9812,7 @@ const _SEM_MISCOT = {
   vencido:  { txt:'Seguimiento vencido',   color:'#B91C1C', bg:'#FEF2F2', dot:'#EF4444' },
   pendiente:{ txt:'Seguimiento pendiente', color:'#C2410C', bg:'#FFF1E6', dot:'#FF7E00' },
   al_dia:   { txt:'Al día',                color:'#047857', bg:'#F0FDF4', dot:'#10B981' },
+  agendada: { txt:'Agendada',              color:'#1D4ED8', bg:'#EFF6FF', dot:'#3B82F6' },
   fndr:     { txt:'Proyecto FNDR · en concurso', color:'#7C3AED', bg:'#F5F3FF', dot:'#7C3AED' },
   concurso: { txt:'En concurso · en espera', color:'#7C3AED', bg:'#F5F3FF', dot:'#7C3AED' },
   ganada:   { txt:'Ganada',                color:'#047857', bg:'#F0FDF4', dot:'#10B981' },
@@ -10232,7 +10234,7 @@ function _copiarTxt(txt, btn){
 }
 function _copiarFallback(s){ var ta=document.createElement('textarea'); ta.value=s; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); }catch(_){ } document.body.removeChild(ta); }
 function _detalleCotHTML(c){
-  const sem = _SEM_MISCOT[c.estado_seguimiento] || _SEM_MISCOT.sin_fecha;
+  const sem = _semDe(c);
   const monto = (c.monto && c.monto>0) ? fmtCLP(c.monto) : '';
   const diasTxt = (c.dias_sin_gestion!=null && !c.cerrada) ? (c.dias_sin_gestion + 'd sin gestión') : '';
   const adminEjec = (typeof esActuandoComoAdmin==='function' && esActuandoComoAdmin() && c.ejecutivo) ? '<span style="font-size:11px;color:var(--subtle);">· ' + esc(String(c.ejecutivo).split(' ')[0]) + '</span>' : '';
@@ -10333,20 +10335,8 @@ function _detalleCotHTML(c){
       (_telInst && _telInst!==_telPers ? '<a href="tel:+'+_callInst+'" style="'+ACT+'border-color:#bfe6f6;color:#0a5e85;">Llamar institución</a>' : '') +
     '</div></div>';
   }
-  // 2. Registrar seguimiento (acción principal — acento celeste)
-  det += '<div style="border:1px solid #bfe6f6;background:#f7fcff;border-radius:11px;padding:13px 15px;margin-bottom:13px;">' +
-    '<div style="font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#0a5e85;margin-bottom:9px;">Registrar seguimiento</div>' +
-    '<div style="display:flex;gap:8px;margin-bottom:7px;flex-wrap:wrap;">' +
-      '<select id="mc-seg-medio-'+numSafe+'" style="padding:7px 9px;border:1px solid #E6E8EF;border-radius:8px;font-size:12.5px;font-family:inherit;flex:0 0 150px;"><option value="">— ¿Cómo? —</option><option>WhatsApp</option><option>Correo</option><option>Llamada</option><option>Reunión</option><option>Presencial</option></select>' +
-      '<select id="mc-seg-res-'+numSafe+'" style="padding:7px 9px;border:1px solid #E6E8EF;border-radius:8px;font-size:12.5px;font-family:inherit;flex:0 0 180px;"><option value="">— Resultado —</option><option>Esperando respuesta</option><option>Cliente interesado</option><option>Pidió ajuste</option><option>Llamada agendada</option><option>Reunión agendada</option><option>Sin respuesta</option><option>Posible cierre</option><option>Rechazada</option><option>Postulado a FNDR (en concurso)</option><option>Postulado a otro concurso (en espera)</option><option>No adjudicado (FNDR/concurso)</option></select>' +
-      '<input type="date" id="mc-seg-fecha-'+numSafe+'" value="'+_hoyISO()+'" style="padding:7px 9px;border:1px solid #E6E8EF;border-radius:8px;font-size:12.5px;font-family:inherit;flex:0 0 140px;">' +
-    '</div>' +
-    '<textarea id="mc-seg-notas-'+numSafe+'" rows="2" placeholder="Detalle del seguimiento (qué pasó, próximos pasos)…" style="width:100%;padding:8px 10px;border:1px solid #E6E8EF;border-radius:8px;font-size:12.5px;resize:vertical;font-family:inherit;box-sizing:border-box;"></textarea>' +
-    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
-      '<button onclick="abrirAgendarProxima(\''+esc(String(c.contacto_id||''))+'\',\''+esc(numJS)+'\',\''+esc(String(c.cliente||c.institucion||'').replace(/\x27/g,""))+'\')" style="background:#fff;color:#001A60;border:1px solid #E6E8EF;padding:8px 13px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:5px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Agendar próxima</button>' +
-      '<button onclick="guardarSeguimientoMC(\''+esc(numJS)+'\',this)" style="background:#001A60;color:#fff;border:none;padding:8px 15px;border-radius:8px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;">Guardar seguimiento</button>' +
-    '</div>' +
-  '</div>';
+  // 2. Registrar seguimiento: 3 preguntas (cómo · qué pasó · cuándo vuelves a contactar)
+  if(!c.cerrada) det += _segFormNuevo({ origen:'mc', num:c.cotizacion, cid:c.contacto_id||'', nombre:c.cliente||'', inst:c.institucion||'', email:_emailCot||'', tareas:c.tareas_abiertas||[] });
   // 3. Seguimientos anteriores
   det += '<div style="'+SEC+'"><div style="'+LBL+'">Seguimientos anteriores</div>' +
     (segs.length
@@ -10401,7 +10391,7 @@ function _mcHeadConEstado(){
     '<span style="flex:0 0 120px;">N°</span><span style="flex:0 0 90px;">Fecha</span><span style="flex:1 1 200px;">Institución</span><span style="flex:0 0 175px;">Seguimiento</span><span style="flex:0 0 100px;text-align:right;">Monto</span></div>';
 }
 function _mcFilaConSemaforo(c){
-  const sem = _SEM_MISCOT[c.estado_seguimiento] || _SEM_MISCOT.sin_fecha;
+  const sem = _semDe(c);
   const diasTxt = (c.dias_sin_gestion!=null && !c.cerrada) ? (c.dias_sin_gestion + 'd sin gestión') : '';
   const numJS = String(c.cotizacion||'').replace(/'/g,"\\'");
   return '<div onclick="abrirCotModal(\''+numJS+'\')" style="cursor:pointer;display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--smoke,#e5e7eb);border-left:3px solid '+sem.dot+';font-size:12.5px;flex-wrap:wrap;" onmouseover="this.style.background=\'var(--paper,#f9fafb)\'" onmouseout="this.style.background=\'transparent\'">' +
@@ -10435,7 +10425,6 @@ function _accionesCotHTML(c){
   var acc = '';
   if(!c.cerrada){
     acc += '<button onclick="marcarEstadoCotMC(\''+esc(numJS)+'\',\'Ganada\',this)" style="background:#16A34A;color:#fff;border:none;padding:8px 14px;border-radius:8px;font-size:12.5px;font-weight:800;cursor:pointer;font-family:inherit;">Marcar ganada</button>';
-    acc += '<button onclick="marcarEstadoCotMC(\''+esc(numJS)+'\',\'Perdida\',this)" style="background:#fff;color:#B91C1C;border:1px solid #f3b4b4;padding:8px 14px;border-radius:8px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;">Marcar perdida</button>';
   } else {
     acc += '<button onclick="marcarEstadoCotMC(\''+esc(numJS)+'\',\'En gestión\',this)" style="background:#fff;color:#6B7280;border:1px solid #E6E8EF;padding:8px 14px;border-radius:8px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;">Reabrir</button>';
   }
@@ -10446,7 +10435,7 @@ function abrirCotModal(num){
   var c = (CACHE.vMisCot||[]).find(function(x){return x.cotizacion===num;}); if(!c) return;
   window.__MC_CUR = num;
   var orden = window.__MC_ORDEN||[]; var idx = orden.indexOf(num);
-  var sem = _SEM_MISCOT[c.estado_seguimiento] || _SEM_MISCOT.sin_fecha;
+  var sem = _semDe(c);
   var monto = (c.monto && c.monto>0) ? fmtCLP(c.monto) : '';
   var ov = document.getElementById('cotModalOv') || document.createElement('div');
   ov.id='cotModalOv';
@@ -10463,7 +10452,7 @@ function abrirCotModal(num){
     '<div style="background:#fff;border-radius:16px;max-width:680px;width:100%;margin:auto;box-shadow:0 24px 70px rgba(0,0,0,.3);overflow:hidden;">' +
       '<div style="background:linear-gradient(100deg,#001A60,#0a2e8a);color:#fff;padding:18px 22px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">' +
         '<div style="min-width:0;">' +
-          '<div style="font-family:Montserrat,monospace;font-weight:800;font-size:16px;display:flex;align-items:center;gap:9px;flex-wrap:wrap;">'+esc(c.cotizacion||'—')+' '+badge+'</div>' +
+          '<div style="font-family:Montserrat,monospace;font-weight:800;font-size:16px;display:flex;align-items:center;gap:9px;flex-wrap:wrap;">'+esc(c.cotizacion||'—')+' '+badge+(c.cerrada?'':' <span style="font-size:10.5px;font-weight:800;padding:3px 10px;border-radius:999px;background:'+sem.bg+';color:'+sem.color+';">'+esc(sem.txt)+'</span>')+'</div>' +
           '<div style="font-size:14px;font-weight:600;margin-top:5px;">'+esc(c.cliente||c.institucion||'')+(c.cliente&&c.institucion?' · '+esc(c.institucion):'')+'</div>' +
           '<div style="font-size:12px;opacity:.82;margin-top:3px;">Cotización del '+esc(c.fecha||'—')+(c.ejecutivo?' · por '+esc(String(c.ejecutivo).split(' ')[0]):'')+(monto?' · '+esc(monto):'')+'</div>' +
         '</div>' +
@@ -10578,6 +10567,190 @@ async function _borrarMensajeCotizacion(id, num){
   const r = await fetchAPI('crm_mensaje_cotizacion_eliminar', { id: id, solicitante: USUARIO });
   if(!r || !r.ok){ alert('No se pudo borrar: '+((r&&r.error)||'error desconocido')); return; }
   _cargarMensajesCotizacion(num);
+}
+/* ════ SEGUIMIENTO EN 3 PREGUNTAS (aprobado por Rayen el 9-dic-2026, maqueta _MAQUETA_seguimiento_simple) ════
+   Un solo formulario: ¿cómo lo contactaste? · ¿qué pasó? · ¿cuándo lo vuelves a contactar?
+   Guardar deja: (1) el seguimiento, (2) una tarea con la fecha del próximo contacto (la tarea es
+   la que manda en el semáforo: la cotización queda "Agendada" hasta esa fecha) y (3) la próxima
+   acción del contacto (Toques de hoy). Las tareas abiertas anteriores de la cotización se cierran.
+   "Ya no le interesa" marca la cotización perdida con su motivo. Reemplaza el menú "Resultado"
+   y el botón "Agendar próxima" (venía de que Maxi agendó y el CRM igual le pedía seguimiento). */
+const _SF_MOTIVOS = ['Precio (muy caro)','Eligió a la competencia','Sin presupuesto / no había fondos','No era el momento (lo postergaron)','No respondió / se perdió contacto','Eligió otra alternativa','Se decidió por otra cotización nuestra (mismo cliente)','Proyecto cancelado','Otro'];
+const _SF_MES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+function _sfYMD(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function _sfFmt(ymd){ const p=String(ymd||'').split('-'); if(p.length<3) return String(ymd||''); return (+p[2])+' '+_SF_MES[(+p[1])-1]+' '+p[0]; }
+// Días desde una fecha YYYY-MM-DD hasta hoy (negativo = todavía no llega).
+function _sfDiasDesde(ymd){
+  const p=String(ymd||'').split('-'); if(p.length<3) return NaN;
+  const h=new Date();
+  return Math.round((Date.UTC(h.getFullYear(),h.getMonth(),h.getDate()) - Date.UTC(+p[0],(+p[1])-1,+p[2])) / 86400000);
+}
+function _semDe(c){
+  const s = _SEM_MISCOT[c.estado_seguimiento] || _SEM_MISCOT.sin_fecha;
+  if(c.estado_seguimiento==='agendada' && c.proxima_contacto) return Object.assign({}, s, { txt:'Agendada · '+_sfFmt(c.proxima_contacto) });
+  return s;
+}
+(function(){
+  if(document.getElementById('sfCss')) return;
+  const st=document.createElement('style'); st.id='sfCss';
+  st.textContent =
+    '.sf-card{border:1px solid #bfe6f6;background:#f7fcff;border-radius:11px;padding:14px 16px;margin-bottom:13px;text-align:left;}' +
+    '.sf-ttl{font-size:14px;font-weight:800;color:#001A60;margin-bottom:12px;}' +
+    '.sf-q{font-size:13px;font-weight:700;color:#334155;margin:14px 0 8px;}' +
+    '.sf-card>.sf-q:first-of-type{margin-top:0;}' +
+    '.sf-n{display:inline-flex;width:20px;height:20px;border-radius:50%;background:#001A60;color:#fff;font-size:11px;align-items:center;justify-content:center;margin-right:7px;}' +
+    '.sf-opts{display:flex;flex-wrap:wrap;gap:8px;}' +
+    '.sf-opt{border:1.5px solid #D5DAE3;background:#fff;border-radius:9px;padding:9px 13px;font-family:inherit;font-weight:600;font-size:13px;color:#1a2440;cursor:pointer;display:inline-flex;align-items:center;gap:7px;}' +
+    '.sf-opt svg{width:16px;height:16px;flex-shrink:0;}' +
+    '.sf-opt:hover{border-color:#001A60;}' +
+    '.sf-opt.on{background:#001A60;border-color:#001A60;color:#fff;}' +
+    '.sf-opt.sf-red.on{background:#B42318;border-color:#B42318;}' +
+    '.sf-que .sf-opt{flex:1 1 calc(50% - 8px);flex-direction:column;align-items:flex-start;gap:0;text-align:left;padding:11px 13px;}' +
+    '.sf-que .sf-opt small{display:block;font-weight:400;font-size:11.5px;opacity:.75;margin-top:2px;}' +
+    '.sf-6m{display:none;}' +
+    '.sf-hint{font-size:12px;color:#0a5e85;margin-top:8px;}' +
+    '.sf-fecha{margin-top:9px;align-items:center;gap:8px;}' +
+    '.sf-fecha input{padding:8px 10px;border:1.5px solid #D5DAE3;border-radius:8px;font-family:inherit;font-size:13px;}' +
+    '.sf-res{margin-top:10px;font-size:13px;color:#0f5132;background:#E7F6EE;border-radius:8px;padding:8px 11px;}' +
+    '.sf-card select,.sf-card textarea{width:100%;box-sizing:border-box;padding:9px 11px;border:1.5px solid #D5DAE3;border-radius:8px;font-family:inherit;font-size:13px;resize:vertical;background:#fff;}' +
+    '.sf-acc{display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap;}' +
+    '.sf-falta{font-size:12px;color:#64748B;}' +
+    '.sf-btn{background:#001A60;color:#fff;border:none;border-radius:9px;padding:10px 22px;font-family:inherit;font-weight:800;font-size:13.5px;cursor:pointer;}' +
+    '.sf-btn:disabled{background:#AEB7C7;cursor:not-allowed;}' +
+    '.sf-btn.sf-red{background:#B42318;}';
+  document.head.appendChild(st);
+})();
+function _segFormNuevo(o){
+  const id = 'sf-' + o.origen + '-' + String(o.num||'').replace(/[^a-zA-Z0-9\-]/g,'');
+  window.__SF = window.__SF || {};
+  window.__SF[id] = { num:o.num||'', cid:o.cid||'', nombre:o.nombre||'', inst:o.inst||'', email:o.email||'', tareas:o.tareas||[], origen:o.origen, medio:'', que:'', fondo:'', cuando:'' };
+  const B = (g,v,html,extra) => '<button type="button" class="sf-opt'+(extra||'')+'" data-g="'+g+'" data-v="'+esc(v)+'" onclick="_sfPick(\''+id+'\',this)">'+html+'</button>';
+  const sv = d => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+d+'</svg>';
+  const icWa = sv('<path d="M21 11.5a8.4 8.4 0 0 1-12.4 7.4L3 21l2.1-5.4A8.4 8.4 0 1 1 21 11.5z"/>');
+  const icMail = sv('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>');
+  const icTel = sv('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>');
+  const icReu = sv('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 5"/>');
+  const man = new Date(); man.setDate(man.getDate()+1);
+  return '<div class="sf-card" id="'+id+'">' +
+    '<div class="sf-ttl">Registrar seguimiento</div>' +
+    '<div class="sf-q"><span class="sf-n">1</span>¿Cómo lo contactaste?</div>' +
+    '<div class="sf-opts">'+B('medio','WhatsApp',icWa+'WhatsApp')+B('medio','Correo',icMail+'Correo')+B('medio','Llamada',icTel+'Llamada')+B('medio','Reunión',icReu+'Reunión')+'</div>' +
+    '<div class="sf-q"><span class="sf-n">2</span>¿Qué pasó?</div>' +
+    '<div class="sf-opts sf-que">' +
+      B('que','respondio','Me respondió<small>Conversamos, sigue en curso</small>') +
+      B('que','norespondio','No me respondió<small>Lo vuelvo a intentar</small>') +
+      B('que','fondo','Está postulando a un fondo<small>FNDR u otro concurso</small>') +
+      B('que','perdida','Ya no le interesa<small>Se marca como perdida</small>',' sf-red') +
+    '</div>' +
+    '<div class="sf-fondo" style="display:none;"><div class="sf-q">¿A qué fondo?</div><div class="sf-opts">'+B('fondo','FNDR','FNDR')+B('fondo','Otro','Otro fondo')+'</div></div>' +
+    '<div class="sf-cuando">' +
+      '<div class="sf-q"><span class="sf-n">3</span>¿Cuándo lo vuelves a contactar?</div>' +
+      '<div class="sf-opts">'+B('cuando','3','En 3 días')+B('cuando','7','En 1 semana')+B('cuando','30','En 1 mes')+B('cuando','180','En 6 meses',' sf-6m')+B('cuando','x','Elegir fecha')+'</div>' +
+      '<div class="sf-hint" style="display:none;">Los fondos suelen responder en meses. Te propongo 6 meses, puedes cambiarlo.</div>' +
+      '<div class="sf-fecha" style="display:none;"><input type="date" min="'+_sfYMD(man)+'" oninput="_sfUpd(\''+id+'\')" onchange="_sfUpd(\''+id+'\')"></div>' +
+      '<div class="sf-res" style="display:none;"></div>' +
+    '</div>' +
+    '<div class="sf-perd" style="display:none;"><div class="sf-q"><span class="sf-n">3</span>¿Por qué?</div>' +
+      '<select onchange="_sfUpd(\''+id+'\')"><option value="">Elige el motivo</option>'+_SF_MOTIVOS.map(m=>'<option>'+esc(m)+'</option>').join('')+'</select></div>' +
+    '<div class="sf-q">Nota <span style="font-weight:400;color:#64748B;">(opcional)</span></div>' +
+    '<textarea rows="2" oninput="_sfUpd(\''+id+'\')" placeholder="Qué conversaron, qué quedó pendiente…"></textarea>' +
+    '<div class="sf-acc"><span class="sf-falta">Responde las 3 preguntas</span><button type="button" class="sf-btn" disabled onclick="guardarSegNuevo(\''+id+'\',this)">Guardar</button></div>' +
+  '</div>';
+}
+function _sfSet(box, S, g, v){
+  S[g] = v;
+  box.querySelectorAll('.sf-opt[data-g="'+g+'"]').forEach(x => x.classList.toggle('on', v !== '' && x.dataset.v === v));
+}
+function _sfPick(id, b){
+  const S = (window.__SF||{})[id]; const box = document.getElementById(id); if(!S || !box) return;
+  const g = b.dataset.g, v = b.dataset.v;
+  _sfSet(box, S, g, v);
+  if(g === 'que'){
+    const f = v === 'fondo', p = v === 'perdida';
+    box.querySelector('.sf-fondo').style.display = f ? 'block' : 'none';
+    box.querySelector('.sf-6m').style.display = f ? 'inline-flex' : 'none';
+    box.querySelector('.sf-hint').style.display = f ? 'block' : 'none';
+    box.querySelector('.sf-cuando').style.display = p ? 'none' : 'block';
+    box.querySelector('.sf-perd').style.display = p ? 'block' : 'none';
+    if(f) _sfSet(box, S, 'cuando', '180');
+    else { _sfSet(box, S, 'fondo', ''); if(S.cuando === '180') _sfSet(box, S, 'cuando', ''); }
+    const btn = box.querySelector('.sf-btn'); btn.classList.toggle('sf-red', p); btn.textContent = p ? 'Guardar y marcar perdida' : 'Guardar';
+  }
+  box.querySelector('.sf-fecha').style.display = S.cuando === 'x' ? 'flex' : 'none';
+  if(g === 'cuando' && v === 'x'){ const i = box.querySelector('.sf-fecha input'); if(i) i.focus(); }
+  _sfUpd(id);
+}
+// Fecha del próximo contacto (YYYY-MM-DD) o '' si falta / es hoy o antes.
+function _sfFecha(box, S){
+  if(!S.cuando) return '';
+  if(S.cuando === 'x'){ const v = (box.querySelector('.sf-fecha input')||{}).value || ''; return (v && v > _sfYMD(new Date())) ? v : ''; }
+  const d = new Date(); d.setDate(d.getDate() + (+S.cuando)); return _sfYMD(d);
+}
+function _sfUpd(id){
+  const S = (window.__SF||{})[id]; const box = document.getElementById(id); if(!S || !box) return;
+  const p = S.que === 'perdida', f = _sfFecha(box, S);
+  const mot = (box.querySelector('.sf-perd select')||{}).value || '';
+  const nota = (box.querySelector('textarea').value || '').trim();
+  let falta = '';
+  if(!S.medio) falta = 'Falta: cómo lo contactaste';
+  else if(!S.que) falta = 'Falta: qué pasó';
+  else if(S.que === 'fondo' && !S.fondo) falta = 'Falta: a qué fondo';
+  else if(p && !mot) falta = 'Falta: el motivo';
+  else if(p && mot === 'Otro' && !nota) falta = 'Falta: escribe el motivo en la nota';
+  else if(!p && !f) falta = (S.cuando === 'x' ? 'Falta: elige una fecha desde mañana' : 'Falta: cuándo lo vuelves a contactar');
+  box.querySelector('.sf-falta').textContent = falta;
+  box.querySelector('.sf-btn').disabled = !!falta;
+  const r = box.querySelector('.sf-res');
+  if(!p && f){ r.style.display = 'block'; r.textContent = 'El CRM no te pedirá seguimiento hasta el ' + _sfFmt(f) + '. Ese día te avisa.'; }
+  else r.style.display = 'none';
+}
+async function guardarSegNuevo(id, btn){
+  const S = (window.__SF||{})[id]; const box = document.getElementById(id); if(!S || !box) return;
+  const p = S.que === 'perdida', f = _sfFecha(box, S);
+  const mot = (box.querySelector('.sf-perd select')||{}).value || '';
+  const nota = (box.querySelector('textarea').value || '').trim();
+  if(!S.medio || !S.que || (S.que === 'fondo' && !S.fondo) || (p ? !mot : !f)) { _sfUpd(id); return; }
+  // Resultados de concurso con el MISMO texto de siempre: los informes y el sello FNDR los leen así.
+  const resultado = S.que === 'fondo'
+    ? (S.fondo === 'FNDR' ? 'Postulado a FNDR (en concurso)' : 'Postulado a otro concurso (en espera)')
+    : ({ respondio:'Me respondió', norespondio:'No me respondió', perdida:'Ya no le interesa' })[S.que];
+  const fCL = f ? f.split('-').reverse().join('-') : '';
+  const notas = [nota, p ? ('Motivo: ' + mot) : ('Próximo contacto: ' + fCL)].filter(Boolean).join(' · ');
+  const hoy = _sfYMD(new Date());
+  btn.disabled = true; btn.textContent = 'Guardando…';
+  const r = await fetchAPI('crm_crear_seguimiento', { num_cotizacion:S.num, contacto_id:S.cid, nombre:S.nombre, institucion:S.inst, email:S.email, fecha:hoy, fecha_iso:hoy, resultado:resultado, medio:S.medio, notas:notas, solicitante:USUARIO });
+  if(!r || !r.ok){
+    btn.disabled = false; btn.textContent = p ? 'Guardar y marcar perdida' : 'Guardar';
+    alert('No se pudo guardar: ' + ((r && r.error) || 'error desconocido') + '\n\nVuelve a apretar Guardar.');
+    return;
+  }
+  let aviso = '';
+  // Este seguimiento reemplaza lo agendado antes para esta cotización.
+  for(const tid of (S.tareas || [])){ try { await fetchAPI('crm_completar_tarea', { id:tid, completada_por:USUARIO, solicitante:USUARIO }); } catch(e){} }
+  if(p){
+    const rp = await fetchAPI('crm_marcar_cotizacion', { solicitante:USUARIO, num:S.num, estado:'Perdida', motivo_perdida: mot === 'Otro' ? ('Otro: ' + nota) : mot });
+    if(!rp || !rp.ok) aviso = 'El seguimiento quedó guardado, pero la cotización no se pudo marcar como perdida. Vuelve a elegir «Ya no le interesa» y guarda.';
+  } else {
+    const verbo = ({ WhatsApp:'Escribir por WhatsApp', Correo:'Enviar correo', Llamada:'Llamar', 'Reunión':'Reunión' })[S.medio] || 'Contactar';
+    const rt = await fetchAPI('crm_crear_tarea', { contacto_id:S.cid, titulo: verbo + ' — Cot ' + S.num, fecha_vencimiento:f, prioridad:'media', ejecutivo:USUARIO, descripcion:nota, creada_por:USUARIO, solicitante:USUARIO });
+    if(S.cid){ try { await fetchAPI('crm_actualizar_proxima', { id:S.cid, fecha:f, nota: verbo + (nota ? (' · ' + nota) : '') + ' · Cot ' + S.num, solicitante:USUARIO }); } catch(e){} }
+    if(!rt || !rt.ok) aviso = 'El seguimiento quedó guardado, pero no se pudo agendar el próximo contacto. Vuelve a registrarlo con la fecha.';
+  }
+  try { localStorage.removeItem('crm_cache_contactos_v2_' + USUARIO); CACHE.vMis = null; CACHE.vTodos = null; } catch(e){}
+  if(S.origen === 'mc'){
+    await cargarMisCotizaciones(true);
+    try { if(document.getElementById('cotModalOv') && window.__MC_CUR === S.num) abrirCotModal(S.num); } catch(e){}
+    const cc = (CACHE.vMisCot || []).find(x => x.cotizacion === S.num);
+    if(cc && !(cc.seguimientos || []).some(x => String(x.notas || '').trim() === notas.trim()))
+      aviso = (aviso ? aviso + '\n\n' : '') + 'OJO: no pude confirmar que el seguimiento quedó guardado. Revisa la lista de seguimientos y, si no está, vuelve a registrarlo.';
+  } else {
+    CACHE.vMisCot = null;
+    const fm = document.getElementById('modalFichaContacto');
+    if(fm && fm.classList.contains('show')) abrirFichaModal(S.cid, true);
+    else { const v = document.querySelector('.view.act'); if(v && typeof goView === 'function') goView(v.id); }
+  }
+  try { toastCfg(p ? 'Guardado · la cotización quedó como perdida' : 'Guardado · agendada para el ' + _sfFmt(f)); } catch(e){}
+  if(aviso) alert(aviso);
 }
 async function guardarSeguimientoMC(num, btn){
   const c = (CACHE.vMisCot||[]).find(x=>x.cotizacion===num) || {};
@@ -13259,6 +13432,7 @@ async function abrirFicha(id, view){
 
 function renderFicha(container, data){
   const c = data.contacto || {};
+  c.__tareasCot = data.tareas_cot || {};
   const tl = data.timeline || [];
   const editable = puedeEditar(c);
   const ownerName = ownerLabel(c);
@@ -13595,7 +13769,14 @@ function renderHistorialAgrupado(tl, contacto){
         // así que no se pide seguimiento hasta 6 meses (180 días) después del último toque.
         const _esFndr = _ultSeg && /fndr|fnrd/i.test((_ultSeg.titulo||'')+' '+(_ultSeg.detalle||'')+' '+(_ultSeg.estado||''));
         const _refTs = _ultSeg ? _ts(_ultSeg.fecha) : _ts(co.fecha);
-        if(_refTs){
+        // Próximo contacto agendado (tarea abierta de esta cotización): manda sobre la regla de
+        // los 3/7 días mientras no haya un seguimiento posterior a su fecha (Rayen, 9-dic-2026).
+        const _tc = (contacto.__tareasCot || {})[String(num||'').toLowerCase().trim()] || null;
+        const _ultYMD = (_ultSeg && _ts(_ultSeg.fecha)) ? _sfYMD(new Date(_ts(_ultSeg.fecha))) : '';
+        if(_tc && _tc.fecha && (!_ultYMD || _ultYMD < _tc.fecha)){
+          const _dd = _sfDiasDesde(_tc.fecha);
+          if(_dd >= 0){ const _s2 = _dd < 3 ? 'pendiente' : 'vencido'; if(!_peorSeg || _dd > _peorSeg.dias) _peorSeg = { num: num, dias: _dd, sem: _s2 }; }
+        } else if(_refTs){
           const _diasSeg = Math.floor((Date.now() - _refTs) / 86400000);
           const _semSeg = _esFndr ? (_diasSeg < 180 ? 'al_dia' : 'vencido')
                                   : (_diasSeg < 3 ? 'al_dia' : (_diasSeg <= 7 ? 'pendiente' : 'vencido'));
@@ -13716,41 +13897,8 @@ function renderHistorialAgrupado(tl, contacto){
               ).join('')
             : '<div style="padding:8px 12px;background:var(--paper);border-radius:6px;color:var(--mist);font-size:11.5px;font-style:italic;text-align:center;margin-bottom:8px;">Sin seguimientos registrados todavía</div>'
           ) +
-          // === FORMULARIO INLINE: AGREGAR NUEVO SEGUIMIENTO ===
-          '<div style="background:#fefbf3;border:1px dashed var(--gold);border-radius:8px;padding:11px 14px;margin-top:10px;">' +
-            '<div style="font-size:11px;font-weight:800;color:var(--gold-dk);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;">+ Nuevo seguimiento</div>' +
-            '<div style="display:flex;gap:8px;margin-bottom:6px;flex-wrap:wrap;">' +
-              '<select id="seg-medio-' + esc(num) + '" style="padding:6px 9px;border:1px solid var(--smoke);border-radius:6px;font-size:12px;flex:0 0 150px;">' +
-                '<option value="">— ¿Cómo? —</option>' +
-                '<option>WhatsApp</option>' +
-                '<option>Correo</option>' +
-                '<option>Llamada</option>' +
-                '<option>Reunión</option>' +
-                '<option>Presencial</option>' +
-              '</select>' +
-              '<select id="seg-res-' + esc(num) + '" style="padding:6px 9px;border:1px solid var(--smoke);border-radius:6px;font-size:12px;flex:0 0 180px;">' +
-                '<option value="">— Resultado —</option>' +
-                '<option>Esperando respuesta</option>' +
-                '<option>Cliente interesado</option>' +
-                '<option>Pidió ajuste de cotización</option>' +
-                '<option>Llamada agendada</option>' +
-                '<option>Reunión agendada</option>' +
-                '<option>Sin respuesta</option>' +
-                '<option>Cliente no responde</option>' +
-                '<option>Posible cierre</option>' +
-                '<option>Rechazada</option>' +
-                '<option>Postulado a FNDR (en concurso)</option>' +
-                '<option>Postulado a otro concurso (en espera)</option>' +
-                '<option>No adjudicado (FNDR/concurso)</option>' +
-              '</select>' +
-              '<input type="date" id="seg-fecha-' + esc(num) + '" value="' + _hoyISO() + '" style="padding:6px 9px;border:1px solid var(--smoke);border-radius:6px;font-size:12px;flex:0 0 140px;">' +
-            '</div>' +
-            '<textarea id="seg-notas-' + esc(num) + '" rows="2" placeholder="Detalle del seguimiento (qué pasó, próximos pasos)…" style="width:100%;padding:8px 10px;border:1px solid var(--smoke);border-radius:6px;font-size:12.5px;resize:vertical;font-family:inherit;"></textarea>' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;">' +
-              '<button onclick="abrirAgendarProxima(\'' + esc(contacto.id || '') + '\',\'' + esc(num) + '\',\'' + esc(String(contacto.nombre||contacto.institucion||'').replace(/\x27/g,"")) + '\')" title="Dejar agendada la próxima gestión (tarea + recordatorio)" style="background:#fff;color:var(--oct-navy,#001A60);border:1px solid #C7D0DC;padding:7px 12px;border-radius:6px;font-size:12px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:5px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Agendar próxima</button>' +
-              '<button onclick="guardarSeguimientoInline(\'' + esc(num) + '\',\'' + esc(contacto.id || '') + '\',this)" style="background:var(--gold-dk);color:white;border:none;padding:7px 14px;border-radius:6px;font-size:12px;font-weight:700;cursor:pointer;">Guardar seguimiento</button>' +
-            '</div>' +
-          '</div>' +
+          // === NUEVO SEGUIMIENTO: 3 preguntas (mismo formulario que Mis Cotizaciones) ===
+          (/ganad|acept|cerrad|perdid|rechaz|cancel/.test(_estL) ? '' : '<div style="margin-top:10px;">' + _segFormNuevo({ origen:'fi', num:num, cid:contacto.id||'', nombre:contacto.nombre||'', inst:contacto.institucion||'', email:contacto.email||'', tareas:(((contacto.__tareasCot||{})[String(num||'').toLowerCase().trim()]||{}).ids)||[] }) + '</div>') +
         '</div>' +
       '</details>';
     });

@@ -2669,6 +2669,7 @@ try { window.ocNorm = ocNorm; window.ocPalabras = ocPalabras; window.ocCalza = o
      la información. No pidas clave, no pidas nada… me da lo mismo si alguien lo ve». Los genera
      Claude Files/genera_costos_salas_stock.js desde las mismas fuentes de siempre. -->
 <script src="CostosSalasStock.js"></script>
+<script src="PreciosListaGeneral.js"></script>
 <script>
 (function(){
   var _LISTA_GENERAL = null;
@@ -2688,6 +2689,12 @@ try { window.ocNorm = ocNorm; window.ocPalabras = ocPalabras; window.ocCalza = o
     }
     // Fijados por Rayen el 11-dic-2026 (columpios y suspensión al 30% de margen: costo ÷ 0,70 + IVA).
     // Kit OC-1185: costo neto $409.714 → $696.514. Chapa + perno (RDR-07): $63.067 c/u, el de NeuroMed.
+    // Lista general completa por código OC (PreciosListaGeneral.js), para lo que la vista de arriba no trae.
+    var _pg = window.OCT_PRECIOS_LISTA_GENERAL || {};
+    Object.keys(_pg).forEach(function(k){ if (!_LISTA_GENERAL[k]) _LISTA_GENERAL[k] = Number(_pg[k]) || 0; });
+    // Cruces confirmados por código del fabricante (no por nombre): ver memoria puente-bodega-salas-codigo-oc.
+    var _cruce = { 'BJ-EV150030': 'OC-1662' };   // Rodillo de presión = Rodillos De Presión
+    Object.keys(_cruce).forEach(function(k){ if (!_LISTA_GENERAL[k] && _LISTA_GENERAL[_cruce[k]]) _LISTA_GENERAL[k] = _LISTA_GENERAL[_cruce[k]]; });
     _LISTA_GENERAL['OC-1185'] = 696514;
     _LISTA_GENERAL['RDR-07'] = 63067;
     for (var n = 0; n < claves.length; n++) {

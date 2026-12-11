@@ -2670,6 +2670,32 @@ try { window.ocNorm = ocNorm; window.ocPalabras = ocPalabras; window.ocCalza = o
      Claude Files/genera_costos_salas_stock.js desde las mismas fuentes de siempre. -->
 <script src="CostosSalasStock.js"></script>
 <script>
+(function(){
+  var _LISTA_GENERAL = null;
+  function _precioListaGeneral(claves){
+    if (!_LISTA_GENERAL) {
+      _LISTA_GENERAL = {};
+      try {
+        var txt = (window.OCT_COSTOS_SALAS_STOCK && window.OCT_COSTOS_SALAS_STOCK.adm) || '';
+        var i = txt.indexOf('['), j = txt.lastIndexOf(']');
+        var arr = i >= 0 && j > i ? JSON.parse(txt.slice(i, j + 1)) : [];
+        arr.forEach(function(r){
+          var v = r && r.eje && Number(r.eje.v);
+          if (!(v > 0)) return;
+          [r.codigo, r.sku].forEach(function(k){ if (k) _LISTA_GENERAL[String(k).trim().toUpperCase()] = v; });
+        });
+      } catch(e) {}
+    }
+    for (var n = 0; n < claves.length; n++) {
+      var k = String(claves[n] || '').trim().toUpperCase();
+      if (k && _LISTA_GENERAL[k]) return _LISTA_GENERAL[k];
+    }
+    return 0;
+  }
+  window._precioListaGeneral = _precioListaGeneral;
+})();
+</script>
+<script>
   // 19-ago-2026 — RESTAURADOS por error de borrado: q168 (OCTECH 574, Soporte silla de ruedas Monty 3D Plus),
   // q179 (OCTECH 553, TD Navio Maxi), q68 (OCTECH 548, Specs Switch/Conmutador Spec) van CON precio de transferencia
   // (venta Shopify x 0,95); q190 (posible OCTECH 343) y q29 (posible OCTECH 493) quedan SIN precio: cruce sin confirmar.
@@ -5615,6 +5641,7 @@ function _refrescarVistasStock(){
       // Precio de venta con IVA, siempre a la vista (pedido de Rayen 2026-07-28: "necesito ver el
       // precio con IVA del producto siempre"). Sale de la lista de precios, nunca de Qinera (€).
       var _pIva = (window.SALAS_CATALOGO && SALAS_CATALOGO[s.sku] && Number(SALAS_CATALOGO[s.sku].p)) || 0;
+      if (!(_pIva > 0) && window._precioListaGeneral) _pIva = window._precioListaGeneral([s.sku, s.oc]);
       var precioCard = _pIva > 0
         ? '<div class="stock-disp-precio">$' + _pIva.toLocaleString('es-CL') + ' <span>IVA inc.</span></div>'
         : '<div class="stock-disp-precio sinprecio">Sin precio en la lista</div>';
@@ -7831,12 +7858,18 @@ function _refrescarVistasStock(){
   // Precio de venta con IVA visible SIEMPRE, en todas las tablas (pedido de Rayen 2026-07-28:
   // "necesito ver el precio con IVA del producto siempre"). Sale de la lista de precios por SKU;
   // si el producto todavía no está en la planilla, se dice claramente en vez de dejarlo en blanco.
-  function _precioIvaDe(sku){
+  // Respaldo (Rayen, 11-dic-2026: «los definimos todos, ¿por qué no están ahí?»): si la lista de
+  // salas no trae el producto (ej. los de Roberto del Río o los columpios Southpaw), se busca en la
+  // LISTA GENERAL por código OC o SKU. Es el mismo precio c/IVA de PreciosProductos.html, y llega
+  // en CostosSalasStock.js (campo eje.v), que esta página ya carga.
+  var _precioListaGeneral = window._precioListaGeneral;
+  function _precioIvaDe(sku, otrasClaves){
     var c = (window.SALAS_CATALOGO && window.SALAS_CATALOGO[sku]) || null;
-    return c ? (Number(c.p) || 0) : 0;
+    var p = c ? (Number(c.p) || 0) : 0;
+    return p > 0 ? p : _precioListaGeneral([sku].concat(otrasClaves || []));
   }
-  function _celdaPrecio(sku){
-    var p = _precioIvaDe(sku);
+  function _celdaPrecio(sku, otrasClaves){
+    var p = _precioIvaDe(sku, otrasClaves);
     var td = document.createElement("td");
     td.className = "price";
     if(p > 0){ td.innerHTML = '<strong>$' + p.toLocaleString("es-CL") + '</strong><span class="iva" style="display:block;font-size:0.66rem;font-weight:600;color:var(--mist);">IVA inc.</span>'; }
@@ -7860,7 +7893,11 @@ function _refrescarVistasStock(){
     Array.prototype.forEach.call(tbody.querySelectorAll("tr"), function(tr){
       var nc = tr.querySelector(".name");
       var sku = nc ? (nc.getAttribute("data-ficha") || "") : "";
-      var td = _celdaPrecio(sku);
+      // Las demás celdas de la fila (ej. la de SKU con «OC-1185») sirven de respaldo para el precio.
+      var otras = Array.prototype.map.call(tr.querySelectorAll("td"), function(x){ return (x.textContent || "").trim(); })
+        .filter(function(t){ return /^(OC-\d|OCTECH |BJ-|MP-)/i.test(t); });
+      otras.push(tr.getAttribute("data-clave") || "");
+      var td = _celdaPrecio(sku, otras);
       var tds = tr.querySelectorAll("td");
       var ref2 = posDesdeElFinal > 0 ? tds[tds.length - posDesdeElFinal] : null;
       if(ref2) tr.insertBefore(td, ref2); else tr.appendChild(td);

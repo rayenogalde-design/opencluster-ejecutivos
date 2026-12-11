@@ -2693,7 +2693,8 @@ try { window.ocNorm = ocNorm; window.ocPalabras = ocPalabras; window.ocCalza = o
     var _pg = window.OCT_PRECIOS_LISTA_GENERAL || {};
     Object.keys(_pg).forEach(function(k){ if (!_LISTA_GENERAL[k]) _LISTA_GENERAL[k] = Number(_pg[k]) || 0; });
     // Cruces confirmados por código del fabricante (no por nombre): ver memoria puente-bodega-salas-codigo-oc.
-    var _cruce = { 'BJ-EV150030': 'OC-1662' };   // Rodillo de presión = Rodillos De Presión
+    var _cruce = { 'BJ-EV150030': 'OC-1662',     // Rodillo de presión = Rodillos De Presión
+                   'BJ-EV073B': 'OC-0155' };     // Balancín 120x30x60 = Balancín De Espuma
     Object.keys(_cruce).forEach(function(k){ if (!_LISTA_GENERAL[k] && _LISTA_GENERAL[_cruce[k]]) _LISTA_GENERAL[k] = _LISTA_GENERAL[_cruce[k]]; });
     _LISTA_GENERAL['OC-1185'] = 696514;
     _LISTA_GENERAL['RDR-07'] = 63067;
@@ -7877,6 +7878,11 @@ function _refrescarVistasStock(){
   function _precioIvaDe(sku, otrasClaves){
     var c = (window.SALAS_CATALOGO && window.SALAS_CATALOGO[sku]) || null;
     var p = c ? (Number(c.p) || 0) : 0;
+    // Los MP-* son códigos internos con el mismo sufijo del código Qinera (MP-LEMBCTF = BJ-LEMBCTF).
+    if (!(p > 0) && /^MP-/i.test(sku || '') && window.SALAS_CATALOGO) {
+      var cb = window.SALAS_CATALOGO[String(sku).replace(/^MP-/i, 'BJ-')];
+      p = cb ? (Number(cb.p) || 0) : 0;
+    }
     return p > 0 ? p : _precioListaGeneral([sku].concat(otrasClaves || []));
   }
   function _celdaPrecio(sku, otrasClaves){

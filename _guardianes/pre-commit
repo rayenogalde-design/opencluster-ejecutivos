@@ -6,6 +6,16 @@
 NODE="C:/Program Files/nodejs/node.exe"
 [ -x "$NODE" ] || NODE="node"
 
+# GUARDIAN DE PRECIOS DEL STOCK DE SALAS (11-dic-2026): ningún producto puede perder su precio.
+if git diff --cached --name-only | grep -qiE '(StockSalasMultisensoriales\.html|SalasACotizacion\.js|CostosSalasStock\.js|PreciosListaGeneral\.js|stock_sin_precio)'; then
+  echo "Guardian de precios del stock de salas..."
+  if ! "$NODE" "$(git rev-parse --show-toplevel)/_guardianes/verifica_precios_stock.js"; then
+    echo ""
+    echo "  COMMIT DETENIDO: un producto del stock de salas quedaría sin precio."
+    exit 1
+  fi
+fi
+
 # Solo revisa si el commit lleva alguna pagina .html
 if ! git diff --cached --name-only | grep -qi '\.html"\?$'; then
   exit 0

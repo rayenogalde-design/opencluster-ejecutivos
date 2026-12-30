@@ -2588,6 +2588,7 @@ body{
 
         <!-- Aviso de novedades del CRM: se guarda en localStorage por navegador, desaparece
              cuando el usuario hace clic en "Entendido" y no vuelve a salir. -->
+        <div id="dshExigir"></div>
         <div id="dshNovedades"></div>
 
         <!-- Selector admin "Ver dashboard de" (visible). El #dshCampana viejo quedó oculto en el rediseño. -->
@@ -4462,7 +4463,7 @@ function cerrarRecordatorioDiesel(){
 
 // Lista de acciones write: SIEMPRE van por POST aunque el caller las llame con params
 const ACCIONES_POST = [
-  'crm_registrar_pago',
+  'crm_registrar_pago','crm_pago_plazo','crm_credito_solicitar','crm_credito_resolver','crm_factura_subir','crm_autorizacion_solicitar','crm_autorizacion_resolver','crm_comision_descontar',
   'crm_venta_licitacion',
   'crm_crear_contacto','crm_editar_contacto','crm_eliminar_contacto',
   'crm_agregar_interaccion','crm_editar_interaccion','crm_eliminar_interaccion',
@@ -4693,6 +4694,8 @@ function initApp(user){
   setTimeout(() => cargarNotificacionesYAbrir(), 1500);
   // Pop-up obligatorio de duplicados (primera tarea del día, solo ejecutivos)
   setTimeout(() => chequearDuplicadosDelDia(), 2200);
+  // Ventas sin crédito pedidas a bodega hace más de 7 días y sin pago: hay que exigir el pago
+  setTimeout(() => alertaExigirPago(), 3000);
   // Polling cada 15s: casi al instante. Si llega una notificación nueva y el modal no está
   // abierto en este momento, se abre sola encima de todo (mismo comportamiento que al entrar).
   setInterval(() => cargarNotificacionesYAbrir(), 15000);
@@ -6328,6 +6331,7 @@ async function guardarMetaBloqueo(){
 }
 async function cargarDashboard(){
   setSaludo();
+  try{ if(window.__EXIGIR_YA) pintarExigirDash(); window.__EXIGIR_YA = true; }catch(e){}   // la primera vez lo pinta alertaExigirPago
   try{ pintarNovedadesBanner(); }catch(e){}
   pintarBannerCampana();
   pintarBannerListaPartida();
@@ -10131,7 +10135,7 @@ function renderMisCotizaciones(){
     kpiCard('Monto ganado '+_perLbl, fmtCLP(k.monto_ganado), '#16A34A', 'ganada') +
     kpiCard('Sin seguimiento', k.sin_seguimiento, '#FF7E00', 'pendientes') +
     kpiCard('Monto cotizado '+_perLbl, fmtCLP(k.monto_cotizado_anio), '#92580e') +
-  '</div>';
+  '</div>' + _avisoCobros(base);
 
   // Lista filtrada (búsqueda + estado) para el detalle por mes
   let lista = base.slice();
@@ -10142,10 +10146,11 @@ function renderMisCotizaciones(){
   else if(filtro === 'activas') lista = lista.filter(c => !c.cerrada);
   else if(filtro === 'ganada') lista = lista.filter(c => c.ganada);
   else if(filtro === 'perdida') lista = lista.filter(c => c.cerrada && !c.ganada);
+  else if(filtro === 'cobrar') lista = lista.filter(_porCobrar);
   // Respetar el periodo elegido (Año/Mes) también en la LISTA, no solo en los KPIs.
   // Las GANADAS se ubican por mes de VENTA (mes_cierre); el resto por mes de cotización.
   // Así la lista coincide con los KPIs de arriba (ej. "Ganadas Junio = 2" → 2 en la lista).
-  if(MISCOT_PERIODO !== 'anio'){
+  if(MISCOT_PERIODO !== 'anio' && filtro !== 'cobrar'){
     lista = lista.filter(function(c){ var m = (c.ganada && c.mes_cierre) ? c.mes_cierre : (c.mes||''); return String(m) === MISCOT_PERIODO; });
   }
   if(cnt) cnt.textContent = lista.length;
@@ -10170,7 +10175,7 @@ function renderMisCotizaciones(){
     sideEl.innerHTML =
       _grupoBtns('Ver', [{v:'mes',l:'Por mes'},{v:'publico',l:'Sector público'},{v:'privado',l:'Sector privado'}], MISCOT_VISTA, 'setMisCotVista') +
       _grupoBtns('Línea', [{v:'',l:'AT y SM'},{v:'AT',l:'Ayudas Técnicas'},{v:'SM',l:'Sala Multisensorial'}], MISCOT_LINEA, 'setMisCotLinea') +
-      _grupoBtns('Estado', [{v:'',l:'Todas'},{v:'pendientes',l:'Con seguimiento pendiente'},{v:'activas',l:'Por gestionar (abiertas)'},{v:'ganada',l:'Ganadas'},{v:'perdida',l:'Perdidas'}], MISCOT_ESTADO, 'setMisCotEstado') +
+      _grupoBtns('Estado', [{v:'',l:'Todas'},{v:'pendientes',l:'Con seguimiento pendiente'},{v:'activas',l:'Por gestionar (abiertas)'},{v:'ganada',l:'Ganadas'},{v:'cobrar',l:'Por cobrar'},{v:'perdida',l:'Perdidas'}], MISCOT_ESTADO, 'setMisCotEstado') +
       _grupoBtns('Orden', [{v:'seguimiento',l:'Urgencia'},{v:'fecha_desc',l:'Fecha: recientes primero'},{v:'fecha_asc',l:'Fecha: antiguas primero'}], MISCOT_ORDEN, 'setMisCotOrden') +
       '<div id="miscotEjecSidebar"></div>';
     try{ _poblarSelectorEjecMisCot(); }catch(e){}
@@ -10288,6 +10293,7 @@ function _detalleCotHTML(c){
     // Si la venta quedó informada más de una vez, aquí aparecen los informes para anular el que sobra.
     det += '<div id="cotInformesBox"></div>';
   }
+  det += _bloqueFactura(c, numJS, SEC, LBL) + _bloqueSolCredito(c, numJS, SEC, LBL);
   // Pagos en partes: lista de pagos, saldo y botón para registrar el siguiente.
   if(c.ganada && c.pagos_info){
     const pi = c.pagos_info;
@@ -10295,10 +10301,16 @@ function _detalleCotHTML(c){
     det += '<div style="'+SEC+(pi.saldo>0?'background:#FFFBEB;border-color:#FCD34D;':'background:#F0FDF4;')+'"><div style="'+LBL+'">Pagos</div>' + filasP +
       '<div style="border-top:1px solid #E6E8EF;margin-top:6px;padding-top:6px;font-size:12.5px;display:flex;justify-content:space-between;"><span>Total de la venta</span><b>'+fmtCLP(pi.total_venta||0)+'</b></div>' +
       (pi.saldo>0
-        ? '<div style="font-size:13px;display:flex;justify-content:space-between;color:#B45309;"><b>Saldo pendiente</b><b>'+fmtCLP(pi.saldo)+'</b></div>' +
-          '<button onclick="event.stopPropagation();abrirRegistrarPago(\''+numJS+'\')" style="margin-top:10px;background:#16A34A;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Registrar siguiente pago</button>'
+        ? '<div style="font-size:13px;display:flex;justify-content:space-between;color:#B45309;"><b>'+(pi.despues?'Por cobrar':'Saldo pendiente')+'</b><b>'+fmtCLP(pi.saldo)+'</b></div>' +
+          (pi.despues ? '<div style="font-size:12.5px;color:#1a2440;margin-top:6px;line-height:1.6;">'+esc(pi.condicion||'')+' · pago esperado: <b style="color:'+(_cobroVencido(pi)?'#B91C1C':'#1a2440')+';">'+esc(_dmyISO(pi.vence))+(_cobroVencido(pi)?' (atrasado)':'')+'</b>'+(pi.enviado?'<br>Pedido a bodega el '+esc(_dmyISO(pi.enviado)):'')+(pi.nota?'<br>'+esc(pi.nota):'')+'</div>' + (_exigirPago(pi) ? '<div style="margin-top:8px;font-size:13px;font-weight:800;color:#B91C1C;">Lleva '+_diasEnviado(pi)+' días desde el pedido y sin pago: hay que exigir el pago al cliente.</div>' : '') : '') +
+          '<button onclick="event.stopPropagation();abrirRegistrarPago(\''+numJS+'\')" style="margin-top:10px;background:#16A34A;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">'+(pi.despues && !(pi.pagos||[]).length ? 'Registrar el pago' : 'Registrar siguiente pago')+'</button>' +
+          (pi.despues ? '<button onclick="event.stopPropagation();abrirPlazoPago(\''+numJS+'\')" style="margin:10px 0 0 8px;background:#fff;color:#92400E;border:1px solid #FCD34D;border-radius:8px;padding:8px 14px;font-weight:700;font-size:13px;cursor:pointer;font-family:inherit;">Cambiar fecha de pago</button>' : '')
         : '<div style="font-size:13px;color:#047857;font-weight:800;">✓ Pagada completa</div>') +
       '</div>';
+  }
+  // Rayen puede dejar por cobrar una venta que se ingresó como pagada pero el cliente todavía no paga.
+  if(c.ganada && !c.pagos_info && typeof esActuandoComoAdmin==='function' && esActuandoComoAdmin()){
+    det += '<div style="'+SEC+'"><div style="'+LBL+'">Pagos</div><div style="font-size:12.5px;color:#1a2440;">Figura pagada completa.</div><button onclick="event.stopPropagation();abrirPlazoPago(\''+numJS+'\')" style="margin-top:8px;background:#fff;color:#92400E;border:1px solid #FCD34D;border-radius:8px;padding:6px 12px;font-weight:700;font-size:12px;cursor:pointer;font-family:inherit;">Dejar por cobrar</button></div>';
   }
   // Probabilidad de cierre — mismo mecanismo que ya usaba Sala Multisensorial (_smSetProb),
   // ahora disponible en todo el pipeline. Solo tiene sentido mientras la cotización sigue abierta.
@@ -10401,7 +10413,8 @@ function _mcFilaConSemaforo(c){
     '<span style="flex:0 0 175px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'+
       '<span style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:'+sem.bg+';color:'+sem.color+';white-space:nowrap;">'+esc(sem.txt)+'</span>'+
       (diasTxt?'<span style="font-size:10.5px;color:'+_MC_GRIS+';">'+diasTxt+'</span>':'')+
-      ((c.ganada && c.pagos_info && c.pagos_info.saldo>0)?'<span title="Pago en partes" style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#FEF3C7;color:#92400E;white-space:nowrap;">Saldo '+fmtCLP(c.pagos_info.saldo)+'</span>':'')+
+      _pillFactura(c) + _pillCobro(c) +
+      ((c.ganada && c.pagos_info && c.pagos_info.saldo>0 && !c.pagos_info.despues)?'<span title="Pago en partes" style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#FEF3C7;color:#92400E;white-space:nowrap;">Saldo '+fmtCLP(c.pagos_info.saldo)+'</span>':'')+
     '</span>'+
     '<span style="flex:0 0 100px;text-align:right;font-weight:700;color:var(--ink);">'+((c.monto&&c.monto>0)?fmtCLP(c.monto):'—')+'</span>' +
   '</div>';
@@ -11280,7 +11293,8 @@ async function _pintarVentasMesCuerpo(delMes, mesLbl, esAdmin){
     arr.forEach(en=>{
       const v = en.v, c = comDe(en), id = 'vmp'+(n++);
       const etiquetas = (v.licitacion ? '<span style="display:inline-block;margin:4px 6px 0 0;padding:1px 8px;border-radius:999px;background:#EDE9FE;color:#5B21B6;font-size:11px;font-weight:700;">Licitación</span>' : '')+
-        (_tienePagos(v) ? '<span style="display:inline-block;margin:4px 6px 0 0;padding:1px 8px;border-radius:999px;background:#E0F2FE;color:#075985;font-size:11px;font-weight:700;">Pago en partes · '+(Math.round(_fracVentaMes(v, mes)*1000)/10).toLocaleString('es-CL')+'% este mes</span>' : '')+
+        (v.factura && _fracVentaMes(v, mes) < 0 ? '<span style="display:inline-block;margin:4px 6px 0 0;padding:1px 8px;border-radius:999px;background:#FEE2E2;color:#B91C1C;font-size:11px;font-weight:700;">Descuento: '+esc(v.factura.sin_fallo||v.factura.lista.some(function(f){return f.tipo==='Descuento';})?'el cliente no pagó':'nota de crédito')+'</span>' : '') +
+        (!v.factura && _tienePagos(v) && !(v.pagos_info.despues && v.pagos_info.completa && v.pagos_info.pagos.length===1) ? '<span style="display:inline-block;margin:4px 6px 0 0;padding:1px 8px;border-radius:999px;background:#E0F2FE;color:#075985;font-size:11px;font-weight:700;">Pago en partes · '+(Math.round(_fracVentaMes(v, mes)*1000)/10).toLocaleString('es-CL')+'% este mes</span>' : '')+
         (en.parte < 1 ? '<span style="display:inline-block;margin:4px 6px 0 0;padding:1px 8px;border-radius:999px;background:#DCFCE7;color:#166534;font-size:11px;font-weight:700;">Participación '+(Math.round(en.parte*1000)/10).toLocaleString('es-CL')+'%</span>' : '');
       html += '<tr><td style="'+TD+'text-align:left;white-space:normal;"><div style="font-weight:700;color:var(--ink);">'+esc(v.institucion||v.cliente||'(sin nombre)')+'</div>'+
           '<div style="font-size:11.5px;color:#94A3B8;font-family:Courier New,monospace;">'+esc(v.cotizacion||'')+'</div>'+etiquetas+'</td>'+
@@ -11354,7 +11368,7 @@ function _pintarVentasMes(){
   }
   bar.innerHTML = barH;
   try { _pintarComisionesMes(); } catch(e){}
-  let delMes = ventas.filter(v => _fracVentaMes(v, VENTASMES_MES) > 0);   // pagos en partes: cada pago en su mes
+  let delMes = ventas.filter(v => _fracVentaMes(v, VENTASMES_MES) !== 0);   // pagos en partes: cada pago en su mes
   const mesLbl = (VENTASMES_MES.indexOf('-')>0) ? (_MES_NOMBRE[parseInt(VENTASMES_MES.split('-')[1],10)-1]+' '+VENTASMES_MES.split('-')[0]) : VENTASMES_MES;
   if(!delMes.length){ body.innerHTML = '<div class="loading-state" style="padding:30px;">No hay ventas cerradas en '+esc(mesLbl)+'.</div>'; return; }
   _pintarVentasMesCuerpo(delMes, mesLbl, esAdmin);
@@ -15064,7 +15078,7 @@ function _vcSubirImagen(key, input){
 // comisiones del mes en que entró (la parte pagada ÷ total, aplicada al neto). El backend
 // devuelve c.pagos_mes = { 'YYYY-MM': fracción } y c.pagos_info (pagos, pagado, saldo).
 // Una venta sin pagos registrados cuenta entera en su mes de cierre, como siempre.
-function _tienePagos(c){ return !!(c && c.pagos_info && c.pagos_mes && Object.keys(c.pagos_mes).length); }
+function _tienePagos(c){ return !!(c && c.pagos_mes && (c.factura || (c.pagos_info && Object.keys(c.pagos_mes).length))); }
 function _fracVentaMes(c, ym){
   if(_tienePagos(c)) return Number(c.pagos_mes[ym]||0);
   return (String(c.mes_cierre||c.mes||'')===ym) ? 1 : 0;
@@ -15106,39 +15120,9 @@ function _vcCostosLicit(){
 }
 function _vcEsLicit(){ return ((document.querySelector('input[name="vc-licit"]:checked')||{}).value) === 'si'; }
 function _vcToggleLicit(){ var b = document.getElementById('vc-licit-campos'); if(b) b.style.display = _vcEsLicit() ? '' : 'none'; }
-function _vcTipoPago(){ return (document.querySelector('input[name="vc-tipo-pago"]:checked')||{}).value || 'completo'; }
-function _vcToggleTipoPago(){
-  var parcial = _vcTipoPago()==='parcial';
-  var box = document.getElementById('vc-total-box'); if(box) box.style.display = parcial ? '' : 'none';
-  var lbl = document.getElementById('vc-monto-lbl'); if(lbl) lbl.textContent = parcial ? 'Monto de este primer pago' : 'Monto recibido';
-  var el = document.getElementById('vc-monto');
-  if(el){
-    var v = Number(String(el.value||'').replace(/[^0-9]/g,''));
-    var tot = Number(String((document.getElementById('vc-total-venta')||{}).value||'').replace(/[^0-9]/g,''));
-    if(parcial && v && tot && v >= tot){ el.value=''; el.focus(); }
-    if(!parcial && !el.value && window.__vcTotalCot>0) el.value = (typeof fmtCLP==='function' ? fmtCLP(window.__vcTotalCot) : String(window.__vcTotalCot));
-  }
-  _vcValidarMonto();
-}
-function _vcValidarMonto(){
-  var el = document.getElementById('vc-monto'); var msg = document.getElementById('vc-monto-msg');
-  if(!el||!msg) return;
-  var v = Number(String(el.value||'').replace(/[^0-9]/g,''));
-  var total = Number(window.__vcTotalCot||0);
-  if(_vcTipoPago()==='parcial'){
-    var tp = Number(String((document.getElementById('vc-total-venta')||{}).value||'').replace(/[^0-9]/g,''));
-    var _mb = document.getElementById('vc-motivo-box'); if(_mb) _mb.style.display = (tp && window.__vcTotalCot > 0 && tp !== Number(window.__vcTotalCot)) ? '' : 'none';
-    if(!v || !tp){ msg.textContent = 'Escribe el monto de este pago y el total de la venta.'; msg.style.color = '#6b7280'; return; }
-    if(v >= tp){ msg.textContent = '⚠ En un pago parcial el monto tiene que ser menor que el total de la venta.'; msg.style.color = '#B91C1C'; return; }
-    msg.textContent = '✓ Pago 1: $' + v.toLocaleString('es-CL') + ' · Queda pendiente: $' + (tp - v).toLocaleString('es-CL');
-    msg.style.color = '#047857'; return;
-  }
-  if(!v){ msg.textContent=''; return; }
-  if(total){
-    if(v === total){ msg.textContent = '✓ Coincide con el total de la cotización.'; msg.style.color = '#047857'; }
-    else { msg.textContent = '⚠ No coincide con el total de la cotización ($' + total.toLocaleString('es-CL') + '). Revísalo.'; msg.style.color = '#B45309'; }
-  } else { msg.textContent = ''; }
-}
+
+
+
 // Formatea el monto a $X.XXX al salir del campo (al guardar igual se limpia a solo dígitos).
 function _vcFmtMonto(el){ if(!el) return; var d = String(el.value||'').replace(/[^0-9]/g,''); el.value = d ? (typeof fmtCLP==='function' ? fmtCLP(Number(d)) : ('$'+d)) : ''; }
 function _vcToggleEtiquetas(){
@@ -15157,25 +15141,12 @@ function _vcAutollenarEtiqueta(){
   set('et-envio', clp(envio));
   set('et-producto-monto', total ? clp(Math.max(0,total-envio)) : '');
 }
-function _vcChk(){
-  var dir = (document.getElementById('vc-direccion')||{}).value || '';
-  var btn = document.getElementById('vc-enviar');
-  var ok = dir.trim().length > 3;
-  if(btn){ btn.disabled = !ok; btn.style.opacity = ok ? '1' : '.5'; btn.style.cursor = ok ? 'pointer' : 'not-allowed'; }
-  var chk = document.getElementById('vc-etiquetas'); var campos = document.getElementById('vc-etiquetas-campos');
-  if(campos){ var vis = !!(chk && chk.checked); campos.style.display = vis ? '' : 'none'; if(vis) _vcAutollenarEtiqueta(); }
-}
+
 function _vcCerrar(){ var ov = document.getElementById('panelCierreVenta'); if(ov) ov.remove(); }
 // "No informar a Viarly": venta ya procesada que se marca tarde. Oculta el detalle
 // (comprobantes/envío/etiquetas) pero deja visible el Monto recibido (cuenta para Ventas
 // del Mes y comisiones), y habilita guardar.
-function _vcToggleNoViarly(){
-  var on = (document.getElementById('vc-no-viarly')||{}).checked;
-  var det = document.getElementById('vc-detalle'); if(det) det.style.display = on ? 'none' : '';
-  var btn = document.getElementById('vc-enviar'); if(!btn) return;
-  if(on){ btn.disabled=false; btn.style.cursor='pointer'; btn.style.opacity='1'; btn.textContent='Registrar (sin avisar a Viarly)'; }
-  else { btn.textContent='Guardar venta'; _vcChk(); }
-}
+
 
 // ── Notificaciones por WhatsApp del cierre de venta (etiquetas a Ximena, venta a Viarly) ──
 // El ejecutivo elige a quién mandar (por defecto el de siempre) y dispara WhatsApp con un clic.
@@ -15238,125 +15209,280 @@ function _vcFormaDeTransporte(t){
   if(s.indexOf('no incl')>=0) return 'No incluido';
   return '';
 }
+// ── FORMULARIO CORTO DE VENTA (Rayen, 29-dic-2026): confirmar en vez de volver a escribir ──
+function _vcR(n){ return (document.querySelector('input[name="vc-'+n+'"]:checked')||{}).value || ''; }
+function _vcVer(id, si){ var x = document.getElementById(id); if(x) x.style.display = si ? '' : 'none'; }
+function _vcTipoPago(){ return _vcR('tipo-pago'); }
+function _vcToggleTipoPago(){
+  var t = _vcTipoPago(); _vcVer('vc-pagado', t==='completo' || t==='parcial'); _vcVer('vc-parte', t==='parcial'); _vcVer('vc-despues-box', t==='despues');
+  if(t==='despues' && !(window.__pdCred||{}).vc) _pdRevisarCredito('vc');
+  _vcChk();
+}
+function _vcTotal(){ return Number(window.__vcTotalCot||0) || Number(String((document.getElementById('vc-total-venta')||{}).value||'').replace(/[^0-9]/g,'')); }
+function _vcValidarMonto(){
+  var m = document.getElementById('vc-monto-msg'), v = Number(String((document.getElementById('vc-monto')||{}).value||'').replace(/[^0-9]/g,'')), t = _vcTotal();
+  if(m){ var mal = v && t && v >= t; m.textContent = !v ? '' : mal ? 'Tiene que ser menor que el total de la venta.' : 'Queda pendiente ' + fmtCLP(t - v); m.style.color = mal ? '#B91C1C' : '#047857'; }
+  _vcChk();
+}
+// Lo primero que falta, en el orden del formulario. '' = se puede guardar.
+function _vcFalta(){
+  var proc = !!(document.getElementById('vc-no-viarly')||{}).checked, adm = esActuandoComoAdmin(), g = function(id){ return String((document.getElementById('vc-'+id)||{}).value||'').trim(); };
+  if(!_vcTotal()) return 'el total de la venta';
+  if(_vcR('igual') === 'no') return 'corregir la cotización';
+  if(!_vcR('igual')) return 'confirmar los productos';
+  var t = _vcTipoPago(); if(!t) return 'indicar si el cliente ya pagó';
+  if(t === 'parcial'){ var v = Number(g('monto').replace(/[^0-9]/g,'')); if(!(v > 0 && v < _vcTotal())) return 'el monto que pagó'; }
+  if(t === 'despues'){ var o = _pdLeer('vc'); if(o.error) return o.tope ? 'una fecha de pago dentro de 30 días' : 'completar el paso 2'; }
+  else if(!window.__vcImgTransf && !adm) return 'el comprobante de pago';
+  if(!proc && g('direccion').length < 4) return 'la dirección de despacho';
+  if(!window.__vcPdfCot && !adm) return 'el PDF de la cotización';
+  if(!_vcR('ocsi')) return 'indicar si hay orden de compra';
+  if(_vcR('ocsi') === 'si' && !window.__vcImgOC) return 'la orden de compra del cliente';
+  if(_vcEsLicit()){ var p = parseFloat(g('licit-pct').replace('%','').replace(',','.')), cl = _vcCostosLicit(); if(!(p > 0 && p <= 100) || !g('licit-nombre') || !cl.length || cl.some(function(x){ return !x.producto || !x.cantidad || !x.costo_unit; })) return 'completar los datos de la licitación'; }
+  return '';
+}
+function _vcChk(){
+  var b = document.getElementById('vc-enviar'); if(!b || b.dataset.ocupado) return;
+  _vcVer('vc-corregir', _vcR('igual')==='no'); _vcVer('vc-oc-box', _vcR('ocsi')==='si');
+  var chk = document.getElementById('vc-etiquetas'), vis = !!(chk && chk.checked); _vcVer('vc-etiquetas-campos', vis); if(vis) _vcAutollenarEtiqueta();
+  var f = _vcFalta(), n = document.getElementById('vc-falta');
+  b.disabled = !!f; b.style.opacity = f ? '.5' : '1'; b.style.cursor = f ? 'not-allowed' : 'pointer'; if(n) n.textContent = f ? 'Falta ' + f : '';
+}
+function _vcToggleNoViarly(){ var on = document.getElementById('vc-no-viarly').checked; document.getElementById('vc-enviar').textContent = on ? 'Registrar sin avisar' : 'Guardar venta'; _vcChk(); }
 function abrirPanelCierreVenta(num, contacto){
   if(document.getElementById('panelCierreVenta')) return;
-  var c = contacto || window.__CONTACTO_ACTIVO || {};
-  var e2 = (typeof esc==='function') ? esc : function(s){ return String(s==null?'':s); };
-  window.__vcImgOC = null; window.__vcImgTransf = null; window.__vcPdfCot = null; window.__vcNum = num; window.__vcContacto = c;
+  var c = contacto || window.__CONTACTO_ACTIVO || {}, e2 = esc, adm = esActuandoComoAdmin();
+  window.__vcImgOC = null; window.__vcImgTransf = null; window.__vcPdfCot = null; window.__vcNum = num; window.__vcContacto = c; if(window.__pdCred) window.__pdCred.vc = null;
   window.__vcTotalCot = Number(c.__totalCotActiva || 0);
-  var _mtPrefill = window.__vcTotalCot > 0 ? (typeof fmtCLP==='function' ? fmtCLP(window.__vcTotalCot) : String(window.__vcTotalCot)) : '';
-  var ov = document.createElement('div');
-  ov.id = 'panelCierreVenta';
+  var T = window.__vcTotalCot, I = 'width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;', L = 'font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:5px;';
+  var paso = function(n, t, h){ return '<div style="padding:16px 0;border-top:1px solid #e5e7eb;"><div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;"><span style="width:25px;height:25px;border-radius:50%;background:#001A60;color:#fff;font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;">'+n+'</span><b style="font-size:15px;color:#001A60;">'+t+'</b></div>'+h+'</div>'; };
+  var op = function(n, v, t, fn){ return '<label style="display:inline-flex;align-items:center;gap:7px;margin:0 8px 8px 0;font-size:14px;cursor:pointer;border:1px solid #d1d5db;border-radius:9px;padding:9px 13px;"><input type="radio" name="vc-'+n+'" value="'+v+'" onchange="'+(fn||'_vcChk')+'()"> '+t+'</label>'; };
+  var prods = String(c.__productos||'').split(/,\s+(?=[^,]*\sx\d+(?:,|$))/).filter(Boolean);
+  var ov = document.createElement('div'); ov.id = 'panelCierreVenta';
   ov.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:24px;overflow:auto;font-family:inherit;';
-  ov.innerHTML =
-    '<div style="background:#fff;border-radius:18px;max-width:640px;width:100%;box-shadow:0 24px 70px rgba(0,0,0,.4);overflow:hidden;margin:auto;">' +
-      '<div style="background:#16A34A;color:#fff;padding:18px 24px;">' +
-        '<div style="font-size:11.5px;font-weight:800;letter-spacing:.08em;opacity:.92;">VENTA GANADA — CIERRE</div>' +
-        '<div style="font-size:19px;font-weight:800;margin-top:2px;">Cotización ' + e2(num) + (c.nombre||c.institucion ? ' · ' + e2(c.nombre||c.institucion) : '') + '</div>' +
-      '</div>' +
-      '<div style="padding:22px 24px;">' +
-        '<div style="background:#FEF3C7;border:1px solid #FCD34D;border-radius:12px;padding:13px 16px;margin-bottom:16px;display:flex;align-items:center;gap:11px;">' +
-          '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#B45309" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' +
-          '<span style="font-size:14.5px;font-weight:800;color:#92400E;line-height:1.35;">Revisa bien que todo esté correcto antes de guardar. Varios datos vienen precargados de la cotización.</span>' +
-        '</div>' +
-        '<label style="display:flex;align-items:flex-start;gap:9px;background:#FFF7ED;border:1px solid #FED7AA;border-radius:12px;padding:12px 14px;margin-bottom:16px;cursor:pointer;">' +
-          '<input type="checkbox" id="vc-no-viarly" onchange="_vcToggleNoViarly()" style="margin-top:2px;width:16px;height:16px;accent-color:#C2410C;">' +
-          '<span style="font-size:13px;color:#7C2D12;font-weight:600;line-height:1.4;">Esta venta <b>ya fue procesada</b> — la estoy marcando tarde.<br><span style="font-weight:400;color:#9A6A4A;font-size:12px;">No se le avisa a Viarly, pero igual tienes que subir la orden de compra y el PDF de la cotización.</span></span>' +
-        '</label>' +
-        '<div style="margin-bottom:16px;"><label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Fecha de la venta</label>' +
-          '<input id="vc-fecha-venta" type="date" value="'+_hoyISO()+'" style="padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;">' +
-          '<div style="font-size:11.5px;color:#6b7280;margin-top:3px;">Por defecto hoy. Cámbiala si la venta se cerró en otro mes — la venta cuenta en el mes que pongas aquí.</div></div>' +
-        // Monto recibido: SIEMPRE visible (también en modo "ya procesada"). Autocompletado con el total de la cotización.
-        '<div style="margin-bottom:12px;"><label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:6px;">¿Cómo paga el cliente?</label>' +
-          '<label style="margin-right:18px;font-size:14px;cursor:pointer;"><input type="radio" name="vc-tipo-pago" value="completo" checked onchange="_vcToggleTipoPago()"> Pago completo</label>' +
-          '<label style="font-size:14px;cursor:pointer;"><input type="radio" name="vc-tipo-pago" value="parcial" onchange="_vcToggleTipoPago()"> Pago parcial (paga en 2 o 3 pagos)</label></div>' +
-        '<div id="vc-total-box" style="display:none;margin-bottom:12px;"><label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Total de la venta</label>' +
-          '<input id="vc-total-venta" type="text" placeholder="$0" value="' + _mtPrefill + '" oninput="_vcValidarMonto()" onblur="_vcFmtMonto(this)" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;">' +
-          '<div style="font-size:11.5px;color:#6b7280;margin-top:3px;">Lo que el cliente pagará en total, sumando todos los pagos. Viene de la cotización.</div>' +
-          '<div id="vc-motivo-box" style="display:none;margin-top:10px;"><label style="font-size:13px;font-weight:700;color:#B45309;display:block;margin-bottom:4px;">El total no coincide con la cotización. ¿Por qué?</label>' +
-            '<input id="vc-motivo" type="text" placeholder="Ej: se agregaron productos sensoriales por $600.000" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #FCD34D;border-radius:8px;font-size:14px;"></div></div>' +
-        '<div style="margin-bottom:16px;"><label id="vc-monto-lbl" style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Monto recibido</label>' +
-          '<input id="vc-monto" type="text" placeholder="$0" value="' + _mtPrefill + '" oninput="_vcValidarMonto()" onblur="_vcFmtMonto(this)" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;">' +
-          '<div id="vc-monto-msg" style="font-size:12px;margin-top:4px;color:#6b7280;"></div></div>' +
-        // Venta por licitación: la comisión se comparte con quien la trabajó del equipo de licitaciones.
-        '<div style="margin-bottom:16px;border:1px solid #DDD6FE;background:#F5F3FF;border-radius:12px;padding:12px 14px;">' +
-          '<label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:6px;">¿Esta venta se hizo por licitación?</label>' +
-          '<label style="margin-right:18px;font-size:14px;cursor:pointer;"><input type="radio" name="vc-licit" value="no" checked onchange="_vcToggleLicit()"> No</label>' +
-          '<label style="font-size:14px;cursor:pointer;"><input type="radio" name="vc-licit" value="si" onchange="_vcToggleLicit()"> Sí, por licitación</label>' +
-          '<div id="vc-licit-campos" style="display:none;margin-top:10px;">' +
-            '<label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Porcentaje de comisión que te corresponde (%)</label>' +
-            '<input id="vc-licit-pct" type="text" inputmode="decimal" placeholder="Ej: 2" style="width:120px;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;"> <span style="font-size:14px;color:#374151;">%</span>' +
-            '<div style="font-size:11.5px;color:#6b7280;margin:3px 0 10px;">Solo tu parte. La otra parte la informa quien trabajó la licitación.</div>' +
-            '<label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Nombre de quien trabajó la licitación</label>' +
-            '<input id="vc-licit-nombre" type="text" placeholder="Nombre y apellido" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;">' +
-            _vcCostosLicitHTML(c.__productos) +
-          '</div></div>' +
-        // PDF de la cotización que se envió al cliente: obligatorio (Rayen, 27-oct-2026)
-        '<div style="margin-bottom:16px;"><div style="display:flex;gap:12px;flex-wrap:wrap;">' + _vcUploadBox('oc','Orden de compra <span style="color:#DC2626;">*</span>') + _vcUploadBox('cot','PDF de la cotización enviada al cliente <span style="color:#DC2626;">*</span>', 'application/pdf,.pdf', 'Subir PDF') + '</div>' +
-          '<div style="font-size:11.5px;color:#6b7280;margin-top:3px;">Obligatorios: la orden de compra del cliente y el mismo PDF que le mandaste. Sin ellos la cotización no queda ganada.</div></div>' +
-        // Productos de la cotización (solo lectura) — para revisar sin tener que abrir la cotización.
-        '<div style="margin-bottom:16px;"><label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Productos de la cotización</label>' +
-          '<div style="background:#F9FAFB;border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;font-size:13px;color:#374151;line-height:1.45;white-space:pre-wrap;max-height:150px;overflow:auto;">' + (c.__productos ? e2(c.__productos) : '<span style="color:#9ca3af;">(la cotización no trae el detalle de productos)</span>') + '</div></div>' +
-        '<div id="vc-detalle">' +
-        '<div style="font-weight:800;color:#111;margin-bottom:8px;">1. Comprobantes</div>' +
-        '<div style="display:flex;gap:12px;flex-wrap:wrap;">' + _vcUploadBox('transf','Transferencia') + '</div>' +
-        '<div style="font-weight:800;color:#111;margin:18px 0 8px;">2. Documento</div>' +
-        '<label style="margin-right:18px;font-size:14px;"><input type="radio" name="vc-doc" value="Factura" checked> Factura</label>' +
-        '<label style="font-size:14px;"><input type="radio" name="vc-doc" value="Boleta"> Boleta</label>' +
-        '<div style="font-weight:800;color:#111;margin:18px 0 8px;">3. Envío</div>' +
-        '<label style="font-size:13px;font-weight:700;color:#374151;">Forma de envío</label>' +
-        '<select id="vc-forma" onchange="_vcToggleEtiquetas()" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;margin:4px 0 12px;">' +
-          '<option value="Courier externo">Courier externo</option><option value="Logística propia">Logística propia</option><option value="Retiro en bodega">Retiro en bodega</option><option value="No incluido">No incluido</option></select>' +
-        '<label style="font-size:13px;font-weight:700;color:#374151;">Monto cotizado por envío</label>' +
-        '<input id="vc-costo-envio" type="text" placeholder="El mismo que pusiste en la cotización ($0 si no aplica)" onblur="_vcFmtMonto(this)" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;margin:4px 0 12px;">' +
-        '<label style="font-size:13px;font-weight:700;color:#374151;">Dirección de despacho <span style="color:#DC2626;">*</span></label>' +
-        '<textarea id="vc-direccion" rows="2" placeholder="Dirección exacta de envío (obligatoria — sin ella no se puede enviar a Finanzas)" oninput="_vcChk()" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;margin-top:4px;font-family:inherit;"></textarea>' +
-        '<div id="vc-etiquetas-box" style="margin-top:16px;border:1px solid #FBCFE8;background:#FFF5F7;border-radius:12px;padding:14px 16px;">' +
-          '<label style="font-weight:800;color:#9D174D;font-size:14px;display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="vc-etiquetas" onchange="_vcChk()"> Solicitar etiquetas a Melanie (courier externo)</label>' +
-          '<div id="vc-etiquetas-campos" style="display:none;margin-top:10px;">' +
-            '<div style="font-size:11.5px;color:#9D174D;margin-bottom:4px;">Autocompletado desde la cotización — revisa y corrige si hace falta.</div>' +
-            _vcCampo('et-nombre','Nombre', c.nombre||'') + _vcCampo('et-rut','RUT (complétalo — no está en el sistema)', c.rut||'') +
-            _vcCampo('et-correo','Correo', c.email||'') + _vcCampo('et-refs','Referencias de la institución', c.institucion||'') +
-            _vcCampo('et-producto','Qué producto es (detallado)', c.__productos||'') +
-            _vcCampo('et-total','Total cotización','') + _vcCampo('et-producto-monto','Monto producto (total − envío)','') + _vcCampo('et-envio','Monto envío','') +
-            '<div style="margin-top:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
-              '<button type="button" onclick="_vcAbrirWa(\'vc-wa-etq\', _vcMsgEtiquetas())" style="background:#25D366;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Enviar etiquetas por WhatsApp →</button>' +
-              '<span style="font-size:12px;color:#9D174D;">a:</span>' + _vcSelectorDest('vc-wa-etq','56931495928') +
-            '</div>' +
-          '</div></div>' +
-        '<div style="font-weight:800;color:#111;margin:18px 0 8px;">4. Enviar por WhatsApp <span style="font-weight:600;color:#6b7280;font-size:12px;">(opcional)</span></div>' +
-        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">' +
-          '<button type="button" onclick="_vcAbrirWa(\'vc-wa-venta\', _vcMsgVenta())" style="background:#25D366;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Enviar venta por WhatsApp →</button>' +
-          '<span style="font-size:12px;color:#374151;">a:</span>' + _vcSelectorDest('vc-wa-venta','56973277277') +
-        '</div>' +
-        '<div style="font-size:12px;color:#6b7280;">El aviso se envía solo al guardar la venta.</div>' +
-      '</div>' +
-      '</div>' +
-      '<div style="padding:16px 24px;border-top:1px solid #eee;display:flex;gap:10px;justify-content:flex-end;">' +
-        '<button onclick="_vcCerrar()" style="background:#f3f4f6;color:#374151;border:none;border-radius:9px;padding:11px 18px;font-weight:700;cursor:pointer;font-family:inherit;">Después</button>' +
-        '<button id="vc-enviar" onclick="guardarCierreVenta()" disabled style="background:#16A34A;color:#fff;border:none;border-radius:9px;padding:11px 20px;font-weight:800;cursor:not-allowed;opacity:.5;font-family:inherit;">Guardar venta</button>' +
-      '</div>' +
-    '</div>';
+  ov.innerHTML = '<div style="background:#fff;border-radius:18px;max-width:600px;width:100%;box-shadow:0 24px 70px rgba(0,0,0,.4);overflow:hidden;margin:auto;">' +
+    '<div style="background:#16A34A;color:#fff;padding:18px 24px;"><div style="font-size:11.5px;font-weight:800;letter-spacing:.08em;opacity:.92;">INGRESAR VENTA</div><div style="font-size:19px;font-weight:800;margin-top:2px;">Cotización '+e2(num)+(c.nombre||c.institucion?' · '+e2(c.institucion||c.nombre):'')+'</div></div>' +
+    '<div style="padding:4px 24px 8px;">' +
+    (adm ? '<div style="padding:14px 0;display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:13px;"><label>Fecha de la venta <input id="vc-fecha-venta" type="date" value="'+_hoyISO()+'" onchange="if(_vcTipoPago()===\'despues\') _pdRevisarCredito(\'vc\')" style="padding:7px 9px;border:1px solid #d1d5db;border-radius:8px;font-family:inherit;"></label><label style="cursor:pointer;"><input type="checkbox" id="vc-no-viarly" onchange="_vcToggleNoViarly()"> Ya fue procesada: no avisar a Viarly</label></div>' : '<input id="vc-fecha-venta" type="hidden" value="'+_hoyISO()+'">') +
+    paso(1, '¿Es exactamente lo que compró el cliente?',
+      '<div style="background:#F9FAFB;border:1px solid #e5e7eb;border-radius:10px;padding:11px 14px;font-size:13.5px;color:#1a2440;line-height:1.6;margin-bottom:11px;max-height:190px;overflow:auto;">' + (prods.length ? prods.map(function(p){ var m = p.match(/^([\s\S]*?)\s+x\s*(\d+)\s*$/); return '<div>'+(m ? '<b>'+m[2]+' ×</b> '+e2(m[1]) : e2(p))+'</div>'; }).join('') : 'La cotización no trae el detalle de productos.') + (T ? '<div style="border-top:1px solid #e5e7eb;margin-top:7px;padding-top:7px;font-weight:800;">Total: '+fmtCLP(T)+'</div>' : '') + '</div>' +
+      (T ? '' : '<label style="'+L+'">Total de la venta</label><input id="vc-total-venta" type="text" placeholder="$0" oninput="_vcChk()" onblur="_vcFmtMonto(this)" style="'+I+'margin-bottom:10px;">') +
+      op('igual','si','Sí, es igual') + op('igual','no','No, algo cambió') + '<div id="vc-corregir" style="display:none;background:#FEF2F2;border:1px solid #FCA5A5;border-radius:9px;padding:10px 13px;font-size:13px;color:#7F1D1D;font-weight:600;">Corrige primero la cotización y después ingresa la venta. Así la cotización, la planilla y la factura van a decir lo mismo.</div>') +
+    paso(2, '¿El cliente ya pagó?', op('tipo-pago','completo','Sí, todo','_vcToggleTipoPago') + op('tipo-pago','parcial','Sí, una parte','_vcToggleTipoPago') + op('tipo-pago','despues','Todavía no','_vcToggleTipoPago') +
+      '<div id="vc-pagado" style="display:none;"><div id="vc-parte" style="display:none;margin-bottom:12px;"><label style="'+L+'">¿Cuánto pagó?</label><input id="vc-monto" type="text" placeholder="$0" oninput="_vcValidarMonto()" onblur="_vcFmtMonto(this)" style="'+I+'"><div id="vc-monto-msg" style="font-size:12px;margin-top:4px;"></div></div><div style="display:flex;">' + _vcUploadBox('transf','Comprobante de pago') + '</div></div>' +
+      '<div id="vc-despues-box" style="display:none;border:1px solid #BAE6FD;background:#F0F9FF;border-radius:12px;padding:13px 15px;">' + _pdCampos('vc') + '</div>') +
+    paso(3, '¿Cómo y dónde se entrega?', '<label style="'+L+'">Forma de envío</label><select id="vc-forma" onchange="_vcToggleEtiquetas()" style="'+I+'margin-bottom:11px;"><option value="Courier externo">Courier externo</option><option value="Logística propia">Logística propia</option><option value="Retiro en bodega">Retiro en bodega</option><option value="No incluido">No incluido</option></select>' +
+      '<label style="'+L+'">Dirección exacta de despacho</label><textarea id="vc-direccion" rows="2" oninput="_vcChk()" style="'+I+'"></textarea><input id="vc-costo-envio" type="hidden">' +
+      '<div id="vc-etiquetas-box" style="margin-top:9px;"><label style="font-size:13.5px;cursor:pointer;"><input type="checkbox" id="vc-etiquetas" onchange="_vcChk()"> Pedir las etiquetas a Melanie</label><div id="vc-etiquetas-campos" style="display:none;border:1px solid #e5e7eb;border-radius:10px;padding:4px 14px 13px;margin-top:8px;">' +
+        _vcCampo('et-rut','RUT del cliente', c.rut||'') + _vcCampo('et-nombre','Quién recibe', c.nombre||'') + _vcCampo('et-correo','Correo', c.email||'') + '<div style="display:none;">' + _vcCampo('et-refs','', c.institucion||'') + _vcCampo('et-producto','', c.__productos||'') + _vcCampo('et-total','','') + _vcCampo('et-producto-monto','','') + _vcCampo('et-envio','','') + '</div></div></div>') +
+    paso(4, 'Documentos', '<div style="display:flex;margin-bottom:13px;">' + _vcUploadBox('cot','PDF de la cotización que le enviaste al cliente','application/pdf,.pdf','Subir PDF') + '</div><label style="'+L+'">¿El cliente te envió su orden de compra?</label>' + op('ocsi','si','Sí') + op('ocsi','no','No') + '<div id="vc-oc-box" style="display:none;"><div style="display:flex;">' + _vcUploadBox('oc','Orden de compra del cliente') + '</div><div style="font-size:12px;color:#6b7280;margin-top:4px;">La que emitió el cliente, no nuestra cotización.</div></div>') +
+    '<details style="padding:13px 0;border-top:1px solid #e5e7eb;"><summary style="cursor:pointer;font-size:13.5px;font-weight:700;color:#001A60;">Más opciones: licitación, boleta, WhatsApp</summary><div style="padding-top:13px;">' +
+      '<label style="'+L+'">¿Se hizo por licitación?</label><label style="margin-right:18px;font-size:14px;"><input type="radio" name="vc-licit" value="no" checked onchange="_vcToggleLicit();_vcChk()"> No</label><label style="font-size:14px;"><input type="radio" name="vc-licit" value="si" onchange="_vcToggleLicit();_vcChk()"> Sí</label>' +
+      '<div id="vc-licit-campos" oninput="_vcChk()" style="display:none;margin-top:10px;"><label style="'+L+'">Tu porcentaje de comisión (%)</label><input id="vc-licit-pct" type="text" inputmode="decimal" placeholder="Ej: 2" style="'+I+'margin-bottom:10px;"><label style="'+L+'">Quién trabajó la licitación</label><input id="vc-licit-nombre" type="text" placeholder="Nombre y apellido" style="'+I+'">' + _vcCostosLicitHTML(c.__productos) + '</div>' +
+      '<label style="'+L+'margin-top:14px;">Documento</label><label style="margin-right:18px;font-size:14px;"><input type="radio" name="vc-doc" value="Factura" checked> Factura</label><label style="font-size:14px;"><input type="radio" name="vc-doc" value="Boleta"> Boleta</label>' +
+      '<label style="'+L+'margin-top:14px;">Enviar por WhatsApp</label><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;"><button type="button" onclick="_vcAbrirWa(\'vc-wa-venta\', _vcMsgVenta())" style="background:#25D366;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Enviar la venta a</button>' + _vcSelectorDest('vc-wa-venta','56973277277') + '</div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><button type="button" onclick="_vcAutollenarEtiqueta();_vcAbrirWa(\'vc-wa-etq\', _vcMsgEtiquetas())" style="background:#25D366;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Enviar las etiquetas a</button>' + _vcSelectorDest('vc-wa-etq','56931495928') + '</div></div></details>' +
+    '</div><div style="padding:14px 24px;border-top:1px solid #eee;display:flex;gap:10px;justify-content:flex-end;align-items:center;flex-wrap:wrap;"><span id="vc-falta" style="flex:1;min-width:150px;font-size:13px;font-weight:700;color:#B45309;"></span><button onclick="_vcCerrar()" style="background:#f3f4f6;color:#374151;border:none;border-radius:9px;padding:11px 18px;font-weight:700;cursor:pointer;font-family:inherit;">Cancelar</button><button id="vc-enviar" onclick="guardarCierreVenta()" disabled style="background:#16A34A;color:#fff;border:none;border-radius:9px;padding:11px 20px;font-weight:800;font-family:inherit;">Guardar venta</button></div></div>';
   document.body.appendChild(ov);
-  // Precargar despacho desde la cotización (todo editable). Dirección = ciudad/región como
-  // punto de partida; el ejecutivo la corrige si despachan a otra dirección.
   try {
-    var _forma = _vcFormaDeTransporte(c.__transporte);
-    if(_forma){ var _fs = document.getElementById('vc-forma'); if(_fs) _fs.value = _forma; }
-    var _costo = String(c.__transporte||'').replace(/[^0-9]/g,'');
-    if(_costo){ var _ce = document.getElementById('vc-costo-envio'); if(_ce && !_ce.value) _ce.value = (typeof fmtCLP==='function' ? fmtCLP(Number(_costo)) : _costo); }
-    var _dirPre = (c.__direccion && String(c.__direccion).trim())
-      ? String(c.__direccion).trim()
-      : [c.__ciudad, c.__region].filter(function(x){ return x && String(x).trim(); }).join(', ');
-    if(_dirPre){ var _dd = document.getElementById('vc-direccion'); if(_dd && !_dd.value) _dd.value = _dirPre; }
+    var _forma = _vcFormaDeTransporte(c.__transporte); if(_forma) document.getElementById('vc-forma').value = _forma;
+    var _costo = String(c.__transporte||'').replace(/[^0-9]/g,''); if(_costo) document.getElementById('vc-costo-envio').value = fmtCLP(Number(_costo));
+    document.getElementById('vc-direccion').value = (c.__direccion && String(c.__direccion).trim()) || [c.__ciudad, c.__region].filter(function(x){ return x && String(x).trim(); }).join(', ');
   } catch(e){}
-  _vcToggleEtiquetas(); _vcChk(); _vcValidarMonto();
+  _vcToggleEtiquetas(); _vcChk();
 }
 function _buscarCotPorNum(num){
   var n = String(num||'').trim().toUpperCase();
   var fuentes = [(typeof CACHE!=='undefined' && CACHE.vMisCot) || [], window.__VENTASMES_DATA || []];
   for(var i=0;i<fuentes.length;i++){ for(var j=0;j<fuentes[i].length;j++){ if(String(fuentes[i][j].cotizacion||'').trim().toUpperCase()===n) return fuentes[i][j]; } }
   return null;
+}
+// ── FACTURAS Y AUTORIZACIONES (Rayen, 29-dic-2026) ───────────────────────────
+// Desde el 1-ene-2027, sin factura no hay despacho ni comisión. El ejecutivo sube el PDF, aquí se leen sus datos
+// y el servidor los compara con la cotización.
+var _FX_BTN = 'border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;';
+function _fxNum(s){ var m = String(s||'').match(/-?[\d.]+(?:,\d+)?/); return m ? Math.round(parseFloat(m[0].replace(/\./g,'').replace(',','.'))) : 0; }
+// it: [{x, y, w, s}] de una página. Devuelve los datos del documento electrónico, o null.
+function _fxLeerPagina(it){
+  var filas = [];
+  it.slice().sort(function(a,b){ return b.y - a.y || a.x - b.x; }).forEach(function(t){
+    var f = filas[filas.length-1]; if(!f || Math.abs(f.y - t.y) > 2) filas.push(f = { y: t.y, t: [] }); f.t.push(t);
+  });
+  var junta = function(ts){ var s = '', fin = null, y = null; ts.slice().sort(function(a,b){ return Math.abs(a.y-b.y) > 2 ? b.y-a.y : a.x-b.x; }).forEach(function(t){ var salto = y !== null && Math.abs(y - t.y) > 2; y = t.y; s += (s && (salto || t.x - fin > 1.5) && !/\s$/.test(s) ? ' ' : '') + t.s; fin = t.x + t.w; }); return s.replace(/\s+/g,' ').trim(); };
+  filas.forEach(function(f){ f.t.sort(function(a,b){ return a.x-b.x; }); f.s = junta(f.t); });
+  var todo = filas.map(function(f){ return f.s; }).join('\n'), o = { items: [] };
+  var tip = todo.match(/(NOTA DE CR[EÉ]DITO|NOTA DE D[EÉ]BITO|GU[IÍ]A DE DESPACHO|FACTURA( NO AFECTA O EXENTA)?( EXENTA)?|BOLETA)\s+ELECTR[OÓ]NICA/i);
+  if(!tip) return null;
+  o.tipo = /CR/i.test(tip[1]) ? 'Nota de crédito' : /^FACTURA/i.test(tip[1]) ? 'Factura' : tip[1];
+  var de = function(re, dx){ // valor a la derecha de una etiqueta, en la misma fila
+    for(var i=0;i<it.length;i++) if(re.test(it[i].s.trim())){ var a = it[i]; return junta(it.filter(function(t){ return t.x > a.x + 5 && t.x < a.x + dx && Math.abs(t.y - a.y) <= 6; })); } return ''; };
+  var fo = todo.match(/N[º°]\s*(\d{1,8})\s*$/m); o.folio = fo ? fo[1] : '';
+  o.rut_emisor = (todo.match(/RUT\.?:\s*([\d.]+-[\dkK])/)||[])[1] || '';
+  o.rut = (de(/^RUT$/, 230).match(/[\d.]+-[\dkK]/)||[])[0] || '';
+  o.cliente = de(/^Señor\(es\)/, 325).replace(/\s*RUT$/,'');
+  var MES = {enero:1,febrero:2,marzo:3,abril:4,mayo:5,junio:6,julio:7,agosto:8,septiembre:9,octubre:10,noviembre:11,diciembre:12}, fe = todo.match(/Fecha Emisi[oó]n\s+(\d{1,2}) de ([a-z]+) de (\d{4})/i);
+  o.fecha = fe && MES[fe[2].toLowerCase()] ? fe[3]+'-'+('0'+MES[fe[2].toLowerCase()]).slice(-2)+'-'+('0'+fe[1]).slice(-2) : '';
+  o.neto = _fxNum(de(/^Monto Neto$/, 250)); o.iva = _fxNum(de(/^19\s*% IVA$/, 250)); o.total = _fxNum(de(/^Monto Total$/, 250));
+  // referencias: filas bajo el título «Tipo de documento», hasta la columna de los totales
+  var cr = it.filter(function(t){ return /^Tipo de documento$/.test(t.s.trim()); })[0], tit = it.filter(function(t){ return /^REFERENCIAS A OTROS/.test(t.s.trim()); })[0];
+  if(cr && tit){ var R = filas.filter(function(f){ return f.y < cr.y - 3 && f.y > cr.y - 90; }).map(function(f){ return junta(f.t.filter(function(t){ return t.x < 395; })); }).filter(function(s){ return s && !/Timbre|Res\. \d|Página|^E\.P/.test(s); });
+    o.referencia = R.join(' · ');
+    var rf = o.referencia.match(/Factura (?:Electr[oó]nica )?(\d{1,8})\s/i); if(rf) o.referencia_folio = rf[1]; }
+  // detalle: columnas según la posición de los títulos
+  var h = filas.filter(function(f){ return /^N[º°]?\s*Descripci[oó]n/.test(f.s) && /Total/.test(f.s); })[0];
+  if(h){ var X = function(re){ var t = h.t.filter(function(t){ return re.test(t.s.trim()); })[0]; return t ? t.x : 0; }, xc = X(/^Cant/), xp = X(/^Prec/), xi = X(/^Ind/), xt = X(/^Total/), lim = tit ? tit.y : 0, act = null;
+    filas.forEach(function(f){ if(f.y >= h.y - 3 || f.y <= lim + 3) return;
+      var col = function(a,b){ return junta(f.t.filter(function(t){ return t.x >= a && t.x < b; })); }, n = col(0, 50), nom = col(50, xc - 8), can = col(xc - 8, xp - 8), pre = col(xp - 8, xi - 4), sub = col(xi + 12, 9999);
+      if(/^\d+$/.test(n) && nom && can){ o.items.push(act = { nombre: nom, cant: parseFloat((can.match(/[\d.,]+/)||['0'])[0].replace(/\./g,'').replace(',','.')) || 0, precio: _fxNum(pre), total: _fxNum(sub) }); }
+      else if(act && nom && !can && !/^(Glosa|E\.P)/i.test(nom) && !/^E\.P/.test(f.s)) act.nombre += ' ' + nom; }); }
+  return o;
+}
+function _fxCargarLector(){
+  if(window.pdfjsLib) return Promise.resolve();
+  return new Promise(function(ok, mal){ var s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    s.onload = function(){ pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; ok(); };
+    s.onerror = function(){ mal(new Error('No se pudo abrir el lector de facturas. Revisa tu conexión e intenta de nuevo.')); }; document.head.appendChild(s); });
+}
+async function _fxLeerPDF(b64){
+  await _fxCargarLector();
+  var p = await pdfjsLib.getDocument({ data: Uint8Array.from(atob(b64), function(c){ return c.charCodeAt(0); }) }).promise, por = {}, docs = [];
+  for(var n=1; n<=Math.min(p.numPages, 12); n++){
+    var t = await (await p.getPage(n)).getTextContent();
+    var d = _fxLeerPagina(t.items.filter(function(i){ return i.str.trim(); }).map(function(i){ return { x:i.transform[4], y:i.transform[5], w:i.width, s:i.str }; }));
+    if(d && !por[d.tipo+d.folio]){ por[d.tipo+d.folio] = 1; docs.push(d); }
+  }
+  return docs;
+}
+// ── Subir la factura ──
+function abrirFactura(num){
+  if(document.getElementById('panelFactura')) return;
+  var c = _buscarCotPorNum(num) || {}; window.__fx = { num: num, c: c };
+  var ov = document.createElement('div'); ov.id = 'panelFactura';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:24px;overflow:auto;font-family:inherit;';
+  ov.innerHTML = '<div style="background:#fff;border-radius:18px;max-width:560px;width:100%;box-shadow:0 24px 70px rgba(0,0,0,.4);overflow:hidden;margin:auto;">' +
+    '<div style="background:#001A60;color:#fff;padding:16px 22px;"><div style="font-size:11.5px;font-weight:800;letter-spacing:.08em;opacity:.9;">SUBIR FACTURA</div><div style="font-size:18px;font-weight:800;margin-top:2px;">Cotización '+esc(num)+(c.institucion||c.cliente?' · '+esc(c.institucion||c.cliente):'')+'</div></div>' +
+    '<div style="padding:18px 22px;"><div style="background:#F9FAFB;border:1px solid #e5e7eb;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:13px;line-height:1.55;color:#1a2440;"><b>Cotización:</b> '+esc(c.productos||'')+'<br><b>Total: '+fmtCLP(c.monto||0)+'</b></div>' +
+      '<label style="display:block;text-align:center;border:2px dashed #cbd5e1;border-radius:10px;padding:20px;cursor:pointer;font-size:14px;font-weight:700;color:#001A60;"><span id="fx-lbl">Elegir el PDF de la factura</span><input type="file" accept="application/pdf,.pdf" onchange="_fxElegir(this)" style="display:none;"></label>' +
+      '<div id="fx-res" style="margin-top:14px;"></div></div>' +
+    '<div style="padding:14px 22px;border-top:1px solid #eee;display:flex;gap:10px;justify-content:flex-end;"><button onclick="_fxCerrar()" style="'+_FX_BTN+'background:#f3f4f6;color:#374151;">Cerrar</button><button id="fx-ok" onclick="_fxEnviar()" disabled style="'+_FX_BTN+'background:#16A34A;color:#fff;opacity:.5;">Subir y comparar</button></div></div>';
+  document.body.appendChild(ov);
+}
+function _fxCerrar(){ var o = document.getElementById('panelFactura'); if(o) o.remove(); }
+function _fxBoton(si){ var b = document.getElementById('fx-ok'); if(b){ b.disabled = !si; b.style.opacity = si ? '1' : '.5'; } }
+function _fxElegir(inp){
+  var f = inp.files && inp.files[0], res = document.getElementById('fx-res'); if(!f) return;
+  _fxBoton(false); window.__fx.doc = null;
+  if(f.size > 8*1024*1024){ alert('El archivo es muy pesado (máximo 8 MB).'); return; }
+  document.getElementById('fx-lbl').textContent = f.name; res.textContent = 'Leyendo la factura…';
+  var fr = new FileReader(); fr.onload = function(){ _fxLeido(String(fr.result).split(',')[1]); }; fr.readAsDataURL(f);
+}
+async function _fxLeido(b64){
+  var res = document.getElementById('fx-res'), mal = function(t){ res.innerHTML = '<div style="color:#B91C1C;font-size:13px;font-weight:700;">'+esc(t)+'</div>'; }, docs;
+  try { docs = await _fxLeerPDF(b64); } catch(e){ return mal(/lector/.test(e.message) ? e.message : 'No se pudo leer ese archivo. Sube el PDF original de la factura electrónica.'); }
+  if(!docs.length) return mal('Ese PDF no es una factura electrónica que se pueda leer. Sube el original, no una foto ni un escaneo.');
+  if(docs.length > 1) return mal('El archivo trae ' + docs.length + ' documentos (' + docs.map(function(d){ return d.folio; }).join(' y ') + '). Sube cada uno por separado.');
+  var d = docs[0]; if(d.tipo !== 'Factura' && d.tipo !== 'Nota de crédito') return mal('Este documento es una ' + d.tipo.toLowerCase() + '. Aquí va la factura.');
+  window.__fx.doc = d; window.__fx.pdf = b64;
+  res.innerHTML = '<div style="font-size:13px;line-height:1.7;color:#1a2440;border:1px solid #e5e7eb;border-radius:10px;padding:10px 14px;"><b>'+esc(d.tipo)+' '+esc(d.folio)+'</b> · '+esc(_dmyISO(d.fecha))+'<br>'+esc(d.cliente)+' · '+esc(d.rut)+'<br>' +
+    d.items.map(function(x){ return esc(x.cant+' × '+x.nombre)+' · '+fmtCLP(x.total); }).join('<br>') + '<br><b>Total: '+fmtCLP(d.total)+'</b></div>' +
+    (d.tipo==='Factura' ? '<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:12px;cursor:pointer;"><input type="checkbox" id="fx-parcial"> Es solo una parte de la venta: habrá otra factura</label>'
+      : '<div style="font-size:13px;margin-top:12px;color:#92400E;font-weight:700;">Corrige la factura '+esc(d.referencia_folio||'')+'. Se descuenta de la comisión del mes siguiente.</div>');
+  _fxBoton(true);
+}
+async function _fxEnviar(){
+  var F = window.__fx, b = document.getElementById('fx-ok'), res = document.getElementById('fx-res'); if(!F.doc) return;
+  _fxBoton(false); b.textContent = 'Comparando…';
+  var r; try { r = await fetchAPI('crm_factura_subir', { solicitante: USUARIO, num: F.num, datos: F.doc, parcial: !!(document.getElementById('fx-parcial')||{}).checked, pdf: { data: F.pdf } }); } catch(e){ r = { ok:false, error:e.message }; }
+  b.textContent = 'Subir y comparar';
+  if(!r || !r.ok){ alert('No se pudo subir: ' + ((r&&r.error)||'error')); _fxBoton(true); return; }
+  b.style.display = 'none';
+  var notas = (r.notas||[]).map(function(x){ return '<div style="font-size:12.5px;color:#6b7280;margin-top:6px;">'+esc(x)+'</div>'; }).join('');
+  if(r.estado !== 'No coincide') res.innerHTML = '<div style="background:#F0FDF4;border:2px solid #16A34A;border-radius:10px;padding:14px;font-size:14px;color:#14532D;"><b>'+(r.estado==='Coincide' ? 'La factura coincide con la cotización.' : 'Nota de crédito guardada.')+'</b><br>'+(r.estado==='Coincide' ? 'La venta ya se puede despachar y cuenta para tu comisión.' : 'Se descuenta de la comisión del mes siguiente.')+notas+'</div>';
+  else res.innerHTML = '<div style="background:#FEF2F2;border:2px solid #B91C1C;border-radius:10px;padding:14px;font-size:13.5px;color:#1a2440;"><b style="color:#B91C1C;font-size:14px;">La factura no coincide con la cotización</b>' + r.diferencias.map(function(x){ return '<div style="margin-top:7px;">'+esc(x)+'</div>'; }).join('') + notas +
+    '<div style="margin-top:12px;border-top:1px solid #FECACA;padding-top:12px;">Corrige la cotización, o pide la factura corregida, y vuelve a subirla. Si la diferencia es correcta, pide autorización:</div>' + _fxPedir(F.num, 'factura') + '</div>';
+  _fxRefrescar();
+}
+function _fxPedir(num, tipo){
+  var id = 'fxm-'+tipo+'-'+String(num).replace(/[^A-Za-z0-9]/g,''), n = String(num).replace(/'/g,"\\'");
+  return '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;" onclick="event.stopPropagation()"><input id="'+id+'" type="text" placeholder="Motivo" style="flex:1;min-width:160px;box-sizing:border-box;padding:8px 10px;border:1px solid #d1d5db;border-radius:8px;font-size:13px;font-family:inherit;"><button onclick="_fxSolicitar(\''+n+'\',\''+tipo+'\',\''+id+'\',this)" style="'+_FX_BTN+'background:#5B21B6;color:#fff;">Pedir autorización a Rayen</button></div>';
+}
+async function _fxSolicitar(num, tipo, id, btn){
+  var m = String((document.getElementById(id)||{}).value||'').trim(); if(!m){ alert('Escribe el motivo.'); return; }
+  btn.disabled = true; var r; try { r = await fetchAPI('crm_autorizacion_solicitar', { solicitante: USUARIO, num: num, tipo: tipo, motivo: m }); } catch(e){ r = { ok:false, error:e.message }; }
+  if(!r || !r.ok){ alert('No se pudo enviar: ' + ((r&&r.error)||'error')); btn.disabled = false; return; }
+  _fxCerrar(); try { _cerrarCotModal(); } catch(e){}
+  alert('Solicitud enviada a Rayen.' + (r.aviso ? '' : ' El correo de aviso no salió: avísale tú.')); _fxRefrescar();
+}
+function _fxRefrescar(){
+  try { window.__VENTASMES_DATA = null; } catch(e){}
+  try { Object.keys(localStorage).forEach(function(k){ if(k.indexOf('crm_kpis_cache')===0||k.indexOf('crm_dash')===0) localStorage.removeItem(k); }); } catch(e){}
+  try { pintarExigirDash(true); } catch(e){}
+  try { if(document.getElementById('listMisCot')) cargarMisCotizaciones(true); } catch(e){}
+}
+// ── Autorizaciones pendientes (página principal de Rayen) ──
+async function resolverAutorizacion(num, tipo, si, btn){
+  btn.disabled = true; var r;
+  try { r = await fetchAPI(tipo==='credito' ? 'crm_credito_resolver' : 'crm_autorizacion_resolver', { solicitante: USUARIO, num: num, tipo: tipo, autorizar: si }); } catch(e){ r = { ok:false, error:e.message }; }
+  if(!r || !r.ok){ alert('No se pudo guardar: ' + ((r&&r.error)||'error')); btn.disabled = false; return; }
+  if(!r.aviso) alert('Guardado, pero no salió el correo de aviso: cuéntale tú al ejecutivo.');
+  try { _cerrarCotModal(); } catch(e){} _fxRefrescar();
+}
+function _fxBotones(num, tipo){
+  var n = String(num).replace(/'/g,"\\'");
+  return '<span style="display:inline-flex;gap:8px;flex-wrap:wrap;"><button onclick="event.stopPropagation();resolverAutorizacion(\''+n+'\',\''+tipo+'\',true,this)" style="'+_FX_BTN+'background:#16A34A;color:#fff;">Autorizar</button><button onclick="event.stopPropagation();resolverAutorizacion(\''+n+'\',\''+tipo+'\',false,this)" style="'+_FX_BTN+'background:#fff;color:#B91C1C;border:1px solid #FCA5A5;">Rechazar</button></span>';
+}
+function _cajaAutorizaciones(r){
+  var p = r.pendientes||[], s = r.sin_factura||[], h = '';
+  if(p.length) h += '<div style="background:#F5F3FF;border:2px solid #5B21B6;border-radius:10px;padding:12px 15px 4px;margin-bottom:14px;"><div style="font-size:14px;font-weight:800;color:#5B21B6;margin-bottom:8px;">Autorizaciones pendientes ('+p.length+')</div>' + p.map(function(x){
+    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 0;border-top:1px solid #DDD6FE;font-size:13px;color:#1a2440;line-height:1.55;"><span style="flex:1;min-width:240px;"><b>'+esc(x.titulo)+'</b><br>'+esc(x.cliente)+' · '+esc(x.num)+' · '+fmtCLP(x.total)+' · '+esc(x.ejecutivo)+'<br>Motivo: '+esc(x.motivo) +
+      (x.detalle||[]).map(function(d){ return '<br><span style="color:#B91C1C;">'+esc(d)+'</span>'; }).join('') + (x.url ? '<br><a href="'+esc(x.url)+'" target="_blank" rel="noopener" style="color:#001A60;font-weight:700;">Ver la factura</a>' : '') + '</span>' + _fxBotones(x.num, x.tipo) + '</div>'; }).join('') + '</div>';
+  if(s.length) h += '<details style="background:#FFFBEB;border:1px solid #FCD34D;border-radius:10px;padding:11px 15px;margin-bottom:14px;font-size:13px;color:#1a2440;"><summary style="cursor:pointer;"><b>Ventas sin factura: '+s.length+'</b> · '+fmtCLP(s.reduce(function(a,x){ return a+Number(x.total||0); },0))+'</summary>' + s.map(function(x){
+    return '<div style="padding:8px 0;border-top:1px solid #FDE68A;margin-top:8px;"><b>'+esc(x.cliente)+'</b> · '+esc(x.num)+' · '+fmtCLP(x.total)+' · '+esc(x.ejecutivo)+'<br><span style="color:#92400E;">'+esc(x.situacion)+(x.dias===null?'':' · '+x.dias+(x.dias===1?' día':' días')+' desde la venta')+'</span></div>'; }).join('') + '</details>';
+  return h;
+}
+// ── Te falta (página principal del ejecutivo) ──
+function _fxMal(c){ return ((c.factura||{}).lista||[]).filter(function(f){ return f.estado==='No coincide' || f.estado==='Rechazada'; })[0]; }
+function _cajaTeFalta(lista, distintas){
+  var l = (lista||[]).filter(function(c){ return c.factura && c.factura.falta; }), d = distintas||[]; if(!l.length && !d.length) return '';
+  return '<div style="background:#FFFBEB;border:2px solid #D97706;border-radius:10px;padding:12px 15px 4px;margin-bottom:14px;"><div style="font-size:14px;font-weight:800;color:#92400E;margin-bottom:2px;">Te falta</div>' +
+    (l.length ? '<div style="font-size:12.5px;color:#1a2440;margin-bottom:8px;">'+l.length+(l.length===1?' venta':' ventas')+' por '+fmtCLP(l.reduce(function(a,c){ return a+Number(c.monto||0); },0))+' todavía no '+(l.length===1?'cuenta':'cuentan')+' para tu comisión.</div>' : '') +
+    l.map(function(c){ var n = String(c.cotizacion).replace(/'/g,"\\'"), m = _fxMal(c), pide = c.factura.lista.some(function(f){ return f.estado==='Pide autorización'; });
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;border-top:1px solid #FDE68A;font-size:13px;color:#1a2440;"><span style="flex:1;min-width:220px;"><b>'+esc(c.institucion||c.cliente||'')+'</b> · '+esc(c.cotizacion)+' · '+fmtCLP(c.monto||0)+'<br><b style="color:'+(m?'#B91C1C':'#92400E')+';">'+(pide?'Esperando la autorización de Rayen':m?'La factura '+esc(m.folio)+' no coincide':c.factura.anulada?'Factura anulada: falta la nueva':c.factura.facturado>0?'Falta facturar '+fmtCLP(c.factura.total-c.factura.facturado):'Falta la factura')+'</b></span>' +
+        (pide ? '' : '<button onclick="_cerrarAlertaPago();abrirFactura(\''+n+'\')" style="'+_FX_BTN+'background:#001A60;color:#fff;">'+(m?'Subir la corregida':'Subir factura')+'</button>') + '</div>'; }).join('') +
+    d.map(function(x){ return '<div style="padding:10px 0;border-top:1px solid #FDE68A;font-size:13px;color:#1a2440;"><b>'+esc(x.cliente)+'</b> · '+esc(x.num)+'<br><b style="color:#B91C1C;">El pedido a bodega no coincide: '+esc(x.dif)+'</b></div>'; }).join('') + '</div>';
+}
+// ── Detalle de la venta: en qué paso va ──
+function _bloqueFactura(c, numJS, SEC, LBL){
+  var F = c.factura; if(!F) return '';
+  var adm = esActuandoComoAdmin(), dsp = F.despacho, apta = F.facturado > 0 && !F.anulada, aut = dsp && dsp.estado==='Autorizada', pideF = F.lista.some(function(f){ return f.estado==='Pide autorización'; }), desc = F.sin_fallo || F.lista.some(function(f){ return f.tipo==='Descuento'; });
+  var paso = function(ok, t){ return '<div style="display:flex;gap:9px;align-items:center;padding:4px 0;font-size:13px;color:#1a2440;"><span style="width:12px;height:12px;border-radius:50%;flex-shrink:0;background:'+(ok?'#16A34A':'#fff')+';border:2px solid '+(ok?'#16A34A':'#B45309')+';"></span><span>'+t+'</span></div>'; };
+  return '<div style="'+SEC+'"><div style="'+LBL+'">Factura y despacho</div>' +
+    '<div style="border-radius:8px;padding:9px 12px;font-size:13.5px;font-weight:800;margin-bottom:8px;'+(apta||aut?'background:#F0FDF4;color:#14532D;':'background:#FEF2F2;color:#B91C1C;')+'">'+(apta?'Se puede despachar':aut?'Se puede despachar: Rayen lo autorizó sin factura':'No despachar: falta la factura')+'</div>' +
+    paso(true,'Venta ingresada en el CRM') + paso(!F.falta, F.falta ? (F.anulada?'Factura anulada: falta la nueva':F.facturado>0?'Falta facturar '+fmtCLP(F.total-F.facturado):'Falta la factura') : 'Factura correcta') + paso(!F.falta && !desc, desc ? 'Comisión descontada' : F.falta ? 'La comisión se calcula cuando subas la factura' : 'Cuenta para la comisión') +
+    F.lista.map(function(f){ var mal = f.estado==='No coincide'||f.estado==='Rechazada'||f.estado==='Pide autorización';
+      return '<div style="border-top:1px solid #e5e7eb;margin-top:8px;padding-top:8px;font-size:12.5px;line-height:1.6;color:#1a2440;"><b>'+esc(f.tipo+(f.folio?' '+f.folio:''))+'</b> · '+esc(_dmyISO(f.fecha))+' · '+fmtCLP(f.total)+' · <b style="color:'+(mal||f.tipo!=='Factura'?'#B91C1C':'#15803D')+';">'+esc(f.tipo==='Factura'?f.estado:'Se descuenta el mes siguiente')+'</b>'+(f.url?' · <a href="'+esc(f.url)+'" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:#001A60;font-weight:700;">ver</a>':'') +
+        (mal||f.estado==='Autorizada'?f.diferencias.map(function(x){ return '<br>'+esc(x); }).join(''):'')+(f.motivo?'<br>Motivo: '+esc(f.motivo):'')+'</div>'; }).join('') +
+    (pideF ? (adm ? '<div style="margin-top:10px;">'+_fxBotones(c.cotizacion,'factura')+'</div>' : '') : _fxMal(c) && !adm ? _fxPedir(c.cotizacion,'factura') : '') +
+    (F.falta && !pideF || F.lista.some(function(f){ return f.tipo==='Factura'; }) ? '<button onclick="event.stopPropagation();abrirFactura(\''+numJS+'\')" style="'+_FX_BTN+'margin-top:10px;background:'+(F.falta?'#001A60;color:#fff':'#fff;color:#374151;border:1px solid #d1d5db')+';">'+(F.falta?'Subir factura':'Subir nota de crédito u otra factura')+'</button>' : '') +
+    (dsp && dsp.estado!=='Autorizada' && !apta ? '<div style="margin-top:10px;font-size:12.5px;"><b>Despachar sin factura:</b> '+(dsp.estado==='Pendiente'?'esperando la autorización de Rayen':'Rayen no lo autorizó')+' · '+esc(dsp.motivo)+(adm&&dsp.estado==='Pendiente'?'<div style="margin-top:8px;">'+_fxBotones(c.cotizacion,'despacho')+'</div>':'')+'</div>' : '') +
+    (!apta && !adm && (!dsp || dsp.estado==='Rechazada') ? '<details style="margin-top:10px;font-size:12.5px;" onclick="event.stopPropagation()"><summary style="cursor:pointer;color:#5B21B6;font-weight:700;">Es una institución pública y se factura después</summary>'+_fxPedir(c.cotizacion,'despacho')+'</details>' : '') +
+    (adm && apta && !desc ? '<button onclick="event.stopPropagation();descontarComision(\''+numJS+'\')" style="'+_FX_BTN+'margin:10px 0 0 8px;background:#fff;color:#B91C1C;border:1px solid #FCA5A5;">El cliente no pagó: descontar</button>' : '') + '</div>';
+}
+function descontarComision(num){
+  if(document.getElementById('panelDesc')) return;
+  var ov = document.createElement('div'); ov.id = 'panelDesc'; ov.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:24px;font-family:inherit;';
+  ov.innerHTML = '<div style="background:#fff;border-radius:16px;max-width:440px;width:100%;padding:20px 22px;"><div style="font-size:17px;font-weight:800;color:#001A60;">Descontar la comisión de '+esc(num)+'</div><div style="font-size:13px;margin:8px 0 12px;color:#1a2440;">Se descuenta en el mes siguiente y el ejecutivo ve el motivo.</div><input id="dc-mot" type="text" placeholder="Motivo" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;"><div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;"><button onclick="document.getElementById(\'panelDesc\').remove()" style="'+_FX_BTN+'background:#f3f4f6;color:#374151;">Cancelar</button><button onclick="_descGuardar(\''+String(num).replace(/'/g,"\\'")+'\',this)" style="'+_FX_BTN+'background:#B91C1C;color:#fff;">Descontar</button></div></div>';
+  document.body.appendChild(ov);
+}
+async function _descGuardar(num, b){
+  var m = String(document.getElementById('dc-mot').value||'').trim(); if(!m){ alert('Escribe el motivo.'); return; }
+  b.disabled = true; var r; try { r = await fetchAPI('crm_comision_descontar', { solicitante: USUARIO, num: num, motivo: m }); } catch(e){ r = { ok:false, error:e.message }; }
+  if(!r || !r.ok){ alert('No se pudo guardar: ' + ((r&&r.error)||'error')); b.disabled = false; return; }
+  document.getElementById('panelDesc').remove(); try { _cerrarCotModal(); } catch(e){} _fxRefrescar();
+}
+function _pillFactura(c){
+  if(!c.factura) return ''; var P = function(t,b,f){ return '<span style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:'+b+';color:'+f+';white-space:nowrap;">'+t+'</span>'; };
+  return !c.factura.falta ? P('Facturada','#DCFCE7','#15803D') : _fxMal(c) ? P('Factura no coincide','#FEE2E2','#B91C1C') : P('Falta factura','#FEF3C7','#92400E');
 }
 function abrirRegistrarPago(num){
   if(document.getElementById('panelRegPago')) return;
@@ -15381,7 +15507,7 @@ function abrirRegistrarPago(num){
           '<div style="display:flex;justify-content:space-between;font-size:14px;color:#B45309;"><span><b>Saldo pendiente</b></span><b>'+fmtCLP(saldo)+'</b></div></div>' +
         '<label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Fecha del pago</label>' +
         '<input id="rp-fecha" type="date" value="'+_hoyISO()+'" style="padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;margin-bottom:4px;">' +
-        '<div style="font-size:11.5px;color:#6b7280;margin-bottom:14px;">Este pago cuenta en Ventas del Mes y en la comisión del mes de esta fecha.</div>' +
+        '<div style="font-size:11.5px;color:#6b7280;margin-bottom:14px;">'+(c.factura ? '' : 'Este pago cuenta en Ventas del Mes y en la comisión del mes de esta fecha.')+'</div>' +
         '<label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:4px;">Monto de este pago</label>' +
         '<input id="rp-monto" type="text" value="'+(saldo>0?fmtCLP(saldo):'')+'" oninput="_rpValidar()" onblur="_vcFmtMonto(this);_rpValidar()" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;">' +
         '<div id="rp-msg" style="font-size:12px;margin:4px 0 12px;color:#6b7280;"></div>' +
@@ -15435,6 +15561,209 @@ async function guardarEditarLicitacion(){
   try { window.__VENTASMES_DATA = null; if(document.getElementById('ventasMesBody') && document.getElementById('ventasMesBody').offsetParent) cargarVentasMes(true); } catch(e){}
   try { if(document.getElementById('listMisCot')) cargarMisCotizaciones(true); } catch(e){}
 }
+// ── VENTA QUE SE PAGA DESPUÉS DEL ENVÍO (Rayen, 28-dic-2026) ─────────────────
+// Roberto envía antes de recibir el pago. La venta se ingresa solo con la cotización, queda «Por cobrar»
+// con su fecha, y cuenta en Ventas del Mes y comisiones recién cuando se registra el pago con comprobante.
+function _puedePagoDespues(){ return true; }
+function _dmyISO(s){ var m = String(s||'').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3]+'-'+m[2]+'-'+m[1] : ''; }
+function _sumarDias(iso, n){ var m = String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})/); if(!m) return ''; var d = new Date(Date.UTC(+m[1], +m[2]-1, +m[3]+Number(n))); return d.toISOString().slice(0,10); }
+function _porCobrar(c){ return !!(c && c.ganada && c.pagos_info && c.pagos_info.despues && c.pagos_info.saldo > 0); }
+function _diasEnviado(pi){ return Math.round((Date.parse(_hoyISO()) - Date.parse(pi.enviado)) / 86400000); }
+// Sin crédito, pedida a bodega hace más de 7 días y sin pagar.
+function _exigirPago(pi){ return !!(pi && pi.despues && pi.saldo > 0 && pi.enviado && !/^Crédito/.test(pi.condicion||'') && _diasEnviado(pi) > 7); }
+function _filaExigir(c){
+  var n = String(c.cotizacion||'').replace(/'/g,"\\'");
+  return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;border-top:1px solid #FECACA;font-size:13px;color:#1a2440;"><span><b>'+esc(c.institucion||c.cliente||'')+'</b> · '+esc(c.cotizacion)+' · '+fmtCLP(c.pagos_info.saldo)+'<br><b style="color:#B91C1C;">Pedida hace '+_diasEnviado(c.pagos_info)+' días</b></span>' +
+    '<button onclick="_cerrarAlertaPago();abrirRegistrarPago(\''+n+'\')" style="background:#16A34A;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Registrar el pago</button></div>';
+}
+function _cajaExigir(lista){
+  var ex = (lista||[]).filter(function(c){ return c.ganada && _exigirPago(c.pagos_info); });
+  return ex.length ? '<div style="background:#FEF2F2;border:2px solid #B91C1C;border-radius:10px;padding:12px 15px 4px;margin-bottom:14px;"><div style="font-size:14px;font-weight:800;color:#B91C1C;margin-bottom:8px;">Exigir pago: más de 7 días desde el pedido y sin pagar</div>' + ex.map(_filaExigir).join('') + '</div>' : '';
+}
+// Pidió el envío en la planilla de bodega sin haber ingresado antes la venta (lo detecta el robot del servidor).
+function _cajaBodega(l){
+  return (l||[]).length ? '<div style="background:#FEF2F2;border:2px solid #B91C1C;border-radius:10px;padding:12px 15px 4px;margin-bottom:14px;"><div style="font-size:14px;font-weight:800;color:#B91C1C;margin-bottom:8px;">Pediste a bodega sin ingresar la venta en el CRM</div>' + l.map(function(x){
+    var hay = !!x.estado, n = String(x.num).replace(/'/g,"\\'");
+    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;border-top:1px solid #FECACA;font-size:13px;color:#1a2440;"><span><b>'+esc(x.cliente)+'</b> · '+esc(x.num)+'<br><b style="color:#B91C1C;">'+(x.enviado?'Ya salió de bodega. ':'')+(hay?'En el CRM figura «'+esc(x.estado)+'»':'Ese número no está entre tus cotizaciones: corrígelo en la planilla')+'</b></span>' +
+      (hay ? '<button onclick="_cerrarAlertaPago();abrirCotModal(\''+n+'\')" style="background:#001A60;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Ingresar la venta</button>' : '') + '</div>';
+  }).join('') + '</div>' : '';
+}
+// Aviso fijo en la página principal del CRM: sigue ahí hasta que se registre el pago.
+async function pintarExigirDash(forzar){
+  if(typeof esActuandoComoAdmin==='function' && esActuandoComoAdmin()){
+    var a; try { a = await fetchAPI('crm_autorizaciones', { solicitante: USUARIO, forzar: 1 }); } catch(e){}
+    var bx = document.getElementById('dshExigir'); if(bx && a && a.ok) bx.innerHTML = _cajaAutorizaciones(a);
+    return null;
+  }
+  var q = { ejecutivo: USUARIO, modo_vista: MODO_VISTA }; if(forzar) q.forzar = 1;
+  var r; try { r = await fetchAPI('crm_mis_cotizaciones', q); } catch(e){}
+  if(!r || !r.ok) return null;
+  if(!CACHE.vMisCot || forzar) CACHE.vMisCot = r.cotizaciones || [];
+  var box = document.getElementById('dshExigir'); if(box) box.innerHTML = _cajaBodega(r.bodega_sin_ingresar) + _cajaTeFalta(r.cotizaciones, r.bodega_distinta) + _cajaExigir(r.cotizaciones);
+  return r;
+}
+function _cerrarAlertaPago(){ var x = document.getElementById('alertaPago'); if(x) x.remove(); }
+// Al entrar al CRM: ventana con las ventas que hay que exigir. Vuelve en cada entrada hasta que se registre el pago.
+async function alertaExigirPago(){
+  var r = await pintarExigirDash(); if(!r) return;
+  var l = (r.cotizaciones||[]).filter(function(c){ return c.ganada && _exigirPago(c.pagos_info); });
+  var bod = r.bodega_sin_ingresar || [];
+  if((!l.length && !bod.length) || document.getElementById('alertaPago')) return;
+  var ov = document.createElement('div'); ov.id = 'alertaPago';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:2147483300;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:24px;overflow:auto;font-family:inherit;';
+  ov.innerHTML = '<div style="background:#fff;border-radius:18px;max-width:560px;width:100%;box-shadow:0 24px 70px rgba(0,0,0,.4);overflow:hidden;margin:auto;"><div style="background:#B91C1C;color:#fff;padding:16px 22px;font-size:18px;font-weight:800;">Tienes ventas por resolver</div>' +
+    '<div style="padding:16px 22px 4px;">' + _cajaBodega(bod) + _cajaExigir(l) + '</div>' +
+    '<div style="padding:12px 22px;border-top:1px solid #eee;text-align:right;"><button onclick="_cerrarAlertaPago()" style="background:#f3f4f6;color:#374151;border:none;border-radius:9px;padding:10px 16px;font-weight:700;cursor:pointer;font-family:inherit;">Cerrar</button></div></div>';
+  document.body.appendChild(ov);
+}
+function _cobroVencido(pi){ return !!(pi && pi.vence && pi.vence < _hoyISO()); }
+function _pillCobro(c){
+  if(c.solicitud_credito && c.solicitud_credito.estado==='Pendiente') return '<span style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#EDE9FE;color:#5B21B6;white-space:nowrap;">Pide crédito</span>';
+  if(!_porCobrar(c)) return '';
+  if(_exigirPago(c.pagos_info)) return '<span style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#B91C1C;color:#fff;white-space:nowrap;">Exigir pago · '+_diasEnviado(c.pagos_info)+' días</span>';
+  var v = _cobroVencido(c.pagos_info);
+  return '<span title="'+esc(c.pagos_info.condicion||'')+'" style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:'+(v?'#FEE2E2':'#E0F2FE')+';color:'+(v?'#B91C1C':'#075985')+';white-space:nowrap;">'+(v?'Pago atrasado · ':'Por cobrar · ')+esc(_dmyISO(c.pagos_info.vence).slice(0,5))+'</span>';
+}
+function _avisoCobros(base){
+  var sol = (typeof esActuandoComoAdmin==='function' && esActuandoComoAdmin()) ? (base||[]).filter(function(c){ return c.solicitud_credito && c.solicitud_credito.estado==='Pendiente'; }).map(function(c){
+    return '<div onclick="abrirCotModal(\''+String(c.cotizacion||'').replace(/'/g,"\\'")+'\')" style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#F5F3FF;border:1px solid #DDD6FE;border-radius:10px;padding:11px 15px;margin-bottom:10px;font-size:13px;color:#1a2440;"><span><b>'+esc(String(c.solicitud_credito.ejecutivo||'').split(' ')[0])+' solicita crédito:</b> '+esc(c.institucion||c.cliente||'')+' · '+fmtCLP(c.monto||0)+' · '+c.solicitud_credito.plazo+' días</span><b style="color:#5B21B6;">revisar →</b></div>'; }).join('') : '';
+  var l = (base||[]).filter(_porCobrar); if(!l.length) return sol;
+  sol += _cajaExigir(l);
+  var suma = function(a){ return a.reduce(function(s,c){ return s + Number(c.pagos_info.saldo||0); }, 0); };
+  var v = l.filter(function(c){ return _cobroVencido(c.pagos_info); });
+  return sol + '<div onclick="setMisCotEstado(\'cobrar\')" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:'+(v.length?'#FEF2F2':'#F0F9FF')+';border:1px solid '+(v.length?'#FCA5A5':'#BAE6FD')+';border-radius:10px;padding:11px 15px;margin-bottom:18px;font-size:13px;color:#1a2440;">' +
+    '<span><b>Por cobrar:</b> '+l.length+' venta'+(l.length===1?'':'s')+' · '+fmtCLP(suma(l))+(v.length?' · <b style="color:#B91C1C;">'+v.length+' con pago atrasado ('+fmtCLP(suma(v))+')</b>':'')+'</span><b style="color:#001A60;">ver →</b></div>';
+}
+function _bloqueSolCredito(c, numJS, SEC, LBL){
+  var s = c.solicitud_credito; if(!s) return '';
+  var adm = typeof esActuandoComoAdmin==='function' && esActuandoComoAdmin(), pend = s.estado==='Pendiente';
+  var B = 'border-radius:8px;padding:8px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;margin:10px 8px 0 0;';
+  return '<div style="'+SEC+'background:#F5F3FF;border-color:#DDD6FE;"><div style="'+LBL+'">Solicitud de crédito</div><div style="font-size:12.5px;color:#1a2440;line-height:1.6;"><b>'+esc(pend?'Esperando la autorización de Rayen':s.estado)+'</b> · '+s.plazo+' días<br>Motivo: '+esc(s.motivo)+'</div>' +
+    (pend && adm ? '<button onclick="event.stopPropagation();resolverCredito(\''+numJS+'\',true,this)" style="'+B+'background:#16A34A;color:#fff;border:none;">Autorizar solo esta venta</button><button onclick="event.stopPropagation();resolverCredito(\''+numJS+'\',false,this)" style="'+B+'background:#fff;color:#B91C1C;border:1px solid #FCA5A5;">Rechazar</button>' : '') + '</div>';
+}
+async function resolverCredito(num, si, btn){
+  btn.disabled = true;
+  var r; try { r = await fetchAPI('crm_credito_resolver', { solicitante: USUARIO, num: num, autorizar: si }); } catch(e){ r = { ok:false, error:e.message }; }
+  if(!r || !r.ok){ alert('No se pudo guardar: ' + ((r&&r.error)||'error')); btn.disabled = false; return; }
+  try { _cerrarCotModal(); } catch(e){}
+  alert((si ? 'Crédito autorizado, solo para la cotización ' + num + '.' : 'Solicitud rechazada.') + (r.aviso ? ' Se le avisó al ejecutivo por correo.' : ' No se pudo enviar el correo de aviso: cuéntale tú al ejecutivo.'));
+  try { if(document.getElementById('listMisCot')) cargarMisCotizaciones(true); } catch(e){}
+}
+async function solicitarCredito(p){
+  var mot = String((document.getElementById(p+'-sol-mot')||{}).value||'').trim(), b = document.getElementById(p+'-sol-btn');
+  if(!mot){ alert('Escribe el motivo de la solicitud.'); return; }
+  if(b){ b.disabled = true; b.textContent = 'Enviando…'; }
+  var r; try { r = await fetchAPI('crm_credito_solicitar', { solicitante: USUARIO, num: p==='vc' ? window.__vcNum : window.__ppNum, plazo: (document.getElementById(p+'-sol-plazo')||{}).value, motivo: mot }); } catch(e){ r = { ok:false, error:e.message }; }
+  if(b){ b.disabled = false; b.textContent = 'Solicitar autorización a Rayen'; }
+  if(!r || !r.ok){ alert('No se pudo enviar: ' + ((r&&r.error)||'error')); return; }
+  alert('Solicitud enviada a Rayen.' + (r.aviso ? '' : ' El correo de aviso no salió: avísale tú.') + ' Cuando la autorice, vuelve a cerrar esta venta y podrás ingresarla a crédito.');
+  _pdRevisarCredito(p);
+}
+// Preguntas de la condición de pago (prefijo p: 'vc' = cierre de venta, 'pp' = cambiar fecha).
+// El crédito aparece solo si Rayen lo autorizó para ese cliente y le queda disponible en el mes; el servidor lo vuelve a revisar.
+function _pdCampos(p){
+  var L = 'font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:5px;', I = 'padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;box-sizing:border-box;';
+  var rad = function(n, v, t){ return '<label style="margin-right:18px;font-size:14px;cursor:pointer;"><input type="radio" name="'+p+'-'+n+'" value="'+v+'" onchange="_pdPintar(\''+p+'\')"> '+t+'</label>'; };
+  if(p==='vc') return '<div id="vc-cred-msg" style="font-size:13px;color:#374151;margin-bottom:11px;">Revisando si el cliente tiene crédito…</div>' +
+    '<div id="vc-cred-preg" style="display:none;margin-bottom:11px;"><label style="'+L+'">¿Esta venta va a crédito?</label>' + rad('cred','si','Sí') + rad('cred','no','No') + '</div>' +
+    '<div id="vc-cred-si" style="display:none;margin-bottom:8px;"><label style="'+L+'">¿Cuándo recibe los productos?</label><input id="vc-recep" type="date" value="'+_hoyISO()+'" onchange="_pdPintar(\'vc\')" style="'+I+'"></div>' +
+    '<div id="vc-cred-no" style="display:none;margin-bottom:8px;"><label style="'+L+'">¿Cuándo va a pagar? <span style="font-weight:400;color:#6b7280;">(máximo 30 días)</span></label><input id="vc-fecha" type="date" onchange="_pdPintar(\'vc\')" style="'+I+'"></div>' +
+    '<input id="vc-envio" type="hidden" value="'+_hoyISO()+'"><input type="radio" name="vc-inf" value="no" checked style="display:none;"><div id="vc-res" style="font-size:13px;font-weight:700;color:#075985;"></div>' +
+    '<details id="vc-sol" style="display:none;margin-top:10px;font-size:13px;"><summary style="cursor:pointer;color:#5B21B6;font-weight:700;">Necesita crédito: pedir autorización</summary><div style="display:flex;gap:8px;flex-wrap:wrap;margin:9px 0 8px;"><select id="vc-sol-plazo" style="'+I+'">' + [15,30,45,60].map(function(d){ return '<option value="'+d+'"'+(d===30?' selected':'')+'>'+d+' días</option>'; }).join('') + '</select><input id="vc-sol-mot" type="text" placeholder="Motivo" style="'+I+'flex:1;min-width:150px;"></div><button type="button" id="vc-sol-btn" onclick="solicitarCredito(\'vc\')" style="background:#5B21B6;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Solicitar autorización a Rayen</button></details>';
+  return '<div id="'+p+'-cred-msg" style="font-size:13px;font-weight:700;color:#374151;margin-bottom:12px;">Revisando si el cliente tiene crédito…</div>' +
+    '<div id="'+p+'-sol" style="display:none;margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid #BAE6FD;"><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"><select id="'+p+'-sol-plazo" style="'+I+'">' + [15,30,45,60].map(function(d){ return '<option value="'+d+'"'+(d===30?' selected':'')+'>'+d+' días</option>'; }).join('') + '</select>' +
+      '<input id="'+p+'-sol-mot" type="text" placeholder="Motivo de la solicitud" style="'+I+'flex:1;min-width:180px;"></div><button type="button" id="'+p+'-sol-btn" onclick="solicitarCredito(\''+p+'\')" style="background:#5B21B6;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:800;font-size:13px;cursor:pointer;font-family:inherit;">Solicitar autorización a Rayen</button></div>' +
+    '<div id="'+p+'-cred-preg" style="display:none;margin-bottom:12px;"><label style="'+L+'">¿Esta venta va a crédito?</label>' + rad('cred','si','Sí') + rad('cred','no','No') + '</div>' +
+    '<div id="'+p+'-cred-si" style="display:none;margin-bottom:12px;"><label style="'+L+'">Recepción de los productos</label><input id="'+p+'-recep" type="date" value="'+_hoyISO()+'" onchange="_pdPintar(\''+p+'\')" style="'+I+'">' +
+      '<div style="font-size:11.5px;color:#6b7280;margin-top:3px;">Si aún no llegan, pon la fecha estimada.</div></div>' +
+    '<div id="'+p+'-cred-no" style="display:none;"><label style="'+L+'">¿Ya informó el pago?</label><div style="margin-bottom:12px;">' + rad('inf','si','Sí, falta el comprobante') + rad('inf','no','Todavía no') + '</div>' +
+      '<label style="'+L+'">Fecha en que pides el envío a bodega</label><input id="'+p+'-envio" type="date" value="'+_hoyISO()+'" onchange="_pdPintar(\''+p+'\')" style="'+I+'"><div style="font-size:11.5px;color:#6b7280;margin:3px 0 12px;">Desde ese día corren los 7 días para el pago.</div>' +
+      '<label style="'+L+'">¿Cuándo vas a ingresar el pago? <span style="font-weight:400;color:#6b7280;">(máximo 30 días desde el pedido)</span></label><input id="'+p+'-fecha" type="date" onchange="_pdPintar(\''+p+'\')" style="'+I+'margin-bottom:12px;"></div>' +
+    '<label style="'+L+'">Nota <span style="font-weight:400;color:#6b7280;">(opcional)</span></label><input id="'+p+'-nota" type="text" placeholder="Ej: falta enviar una parte del pedido" style="'+I+'width:100%;">' +
+    '<div id="'+p+'-res" style="font-size:13px;font-weight:700;color:#075985;margin-top:10px;"></div>';
+}
+async function _pdRevisarCredito(p){
+  var S = window.__pdCred = window.__pdCred || {}, tk = {}; S[p] = null; S[p+'_tk'] = tk;
+  _pdPintar(p);
+  var q = { solicitante: USUARIO, num: p==='vc' ? window.__vcNum : window.__ppNum };
+  if(p==='vc') q.fecha = (document.getElementById('vc-fecha-venta')||{}).value || _hoyISO();
+  var r; try { r = await fetchAPI('crm_credito_cliente', q); } catch(e){ r = null; }
+  if(S[p+'_tk'] !== tk) return;
+  S[p] = (r && r.ok) ? r : { fallo: true };
+  _pdPintar(p);
+}
+function _pdLeer(p){
+  var g = function(id){ return String((document.getElementById(p+'-'+id)||{}).value||'').trim(); };
+  var r = function(n){ return (document.querySelector('input[name="'+p+'-'+n+'"]:checked')||{}).value || ''; };
+  var K = (window.__pdCred||{})[p], o = { nota: g('nota'), credito: false, informado: false, recepcion: '', enviado: '', vence: '' };
+  if(!K){ o.error = 'Espera un momento: se está revisando si el cliente tiene crédito.'; return o; }
+  if(K.disponible && !r('cred')){ o.error = 'Indica si esta venta va a crédito.'; return o; }
+  if(K.disponible && r('cred') === 'si'){
+    o.credito = true; o.recepcion = g('recep'); o.vence = _sumarDias(o.recepcion, K.plazo);
+    if(!o.vence) o.error = 'Pon la fecha de recepción de los productos.';
+    return o;
+  }
+  if(!r('inf')){ o.error = 'Indica si el cliente ya informó el pago.'; return o; }
+  if(!g('fecha')){ o.error = 'Pon la fecha en que vas a ingresar el pago.'; return o; }
+  o.enviado = g('envio');
+  if(!o.enviado){ o.error = 'Pon la fecha en que pides el envío a bodega.'; return o; }
+  var tope = _sumarDias(o.enviado, 30), adm = typeof esActuandoComoAdmin==='function' && esActuandoComoAdmin();
+  if(!adm && g('fecha') > tope){ o.tope = true; o.error = 'Sin crédito, el pago puede tardar máximo 30 días desde el pedido a bodega (hasta el ' + _dmyISO(tope) + '). Para más plazo, solicita la autorización a Rayen.'; return o; }
+  o.vence = g('fecha'); o.informado = r('inf') === 'si';
+  return o;
+}
+function _pdPintar(p){
+  var K = (window.__pdCred||{})[p], cred = (document.querySelector('input[name="'+p+'-cred"]:checked')||{}).value;
+  var ver = function(id, si){ var x = document.getElementById(p+'-'+id); if(x) x.style.display = si ? '' : 'none'; };
+  var msg = document.getElementById(p+'-cred-msg'), disp = !!(K && K.disponible);
+  if(msg) msg.textContent = !K ? 'Revisando si el cliente tiene crédito…'
+    : K.fallo ? 'No se pudo revisar el crédito del cliente. Cierra y vuelve a intentarlo si esta venta va a crédito.'
+    : disp ? 'Cliente con crédito autorizado: ' + K.plazo + ' días.'
+    : K.autorizado ? 'Este cliente ya usó su crédito del mes (' + (K.usados||[]).join(', ') + '). Esta venta va sin crédito.'
+    : 'Este cliente no tiene crédito autorizado.';
+  if(msg && K && !K.fallo && !disp && K.solicitud) msg.textContent += K.solicitud === 'Pendiente' ? ' Ya se le pidió autorización a Rayen: espera su respuesta para ingresarla a crédito.' : K.solicitud === 'Rechazada' ? ' Rayen rechazó la solicitud anterior.' : '';
+  ver('sol', !!K && !K.fallo && !disp && K.solicitud !== 'Pendiente');
+  ver('cred-preg', disp); ver('cred-si', disp && cred === 'si'); ver('cred-no', !!K && (!disp || cred === 'no'));
+  var o = _pdLeer(p), res = document.getElementById(p+'-res');
+  if(res) res.style.color = o.tope ? '#B91C1C' : '#075985';
+  if(res) res.textContent = o.error ? (o.tope ? o.error : '') : 'Pago esperado el ' + _dmyISO(o.vence) + '.';
+  if(p==='vc') _vcChk();
+}
+function abrirPlazoPago(num){
+  if(document.getElementById('panelPlazo')) return;
+  var c = _buscarCotPorNum(num) || {}, pi = c.pagos_info;
+  window.__ppNum = num;
+  var ov = document.createElement('div'); ov.id = 'panelPlazo';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:24px;overflow:auto;font-family:inherit;';
+  ov.innerHTML = '<div style="background:#fff;border-radius:18px;max-width:520px;width:100%;box-shadow:0 24px 70px rgba(0,0,0,.4);overflow:hidden;margin:auto;">' +
+    '<div style="background:#001A60;color:#fff;padding:16px 22px;"><div style="font-size:11.5px;font-weight:800;letter-spacing:.08em;opacity:.9;">'+(pi?'FECHA DE PAGO':'DEJAR POR COBRAR')+'</div><div style="font-size:18px;font-weight:800;margin-top:2px;">Cotización '+esc(num)+(c.institucion||c.cliente?' · '+esc(c.institucion||c.cliente):'')+'</div></div>' +
+    '<div style="padding:18px 22px;">' +
+      (pi ? '<div style="font-size:13px;margin-bottom:14px;">Hoy: '+esc(pi.condicion||'')+' · pago esperado el <b>'+esc(_dmyISO(pi.vence))+'</b></div>'
+          : '<label style="font-size:13px;font-weight:700;color:#374151;display:block;margin-bottom:5px;">Total por cobrar</label><input id="pp-total" type="text" value="'+(c.monto?fmtCLP(c.monto):'')+'" onblur="_vcFmtMonto(this)" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;margin-bottom:14px;">') +
+      _pdCampos('pp') + '</div>' +
+    '<div style="padding:14px 22px;border-top:1px solid #eee;display:flex;gap:10px;justify-content:flex-end;">' +
+      '<button onclick="document.getElementById(\'panelPlazo\').remove()" style="background:#f3f4f6;color:#374151;border:none;border-radius:9px;padding:10px 16px;font-weight:700;cursor:pointer;font-family:inherit;">Cancelar</button>' +
+      '<button id="pp-guardar" onclick="guardarPlazoPago()" style="background:#001A60;color:#fff;border:none;border-radius:9px;padding:10px 18px;font-weight:800;cursor:pointer;font-family:inherit;">Guardar</button></div></div>';
+  document.body.appendChild(ov);
+  if(pi && pi.nota) document.getElementById('pp-nota').value = pi.nota;
+  if(pi && pi.enviado){
+    var en = document.getElementById('pp-envio'); en.value = pi.enviado; document.getElementById('pp-fecha').value = pi.vence||'';
+    en.disabled = pi.enviado <= _hoyISO() && !(typeof esActuandoComoAdmin==='function' && esActuandoComoAdmin());
+  }
+  _pdRevisarCredito('pp');
+}
+async function guardarPlazoPago(){
+  var o = _pdLeer('pp'); if(o.error){ alert(o.error); return; }
+  var btn = document.getElementById('pp-guardar'); if(btn){ btn.disabled = true; btn.textContent = 'Guardando…'; }
+  var r; try { r = await fetchAPI('crm_pago_plazo', { solicitante: USUARIO, num: window.__ppNum, credito: o.credito, pago_informado: o.informado, recepcion: o.recepcion, enviado: o.enviado, vence: o.vence, nota: o.nota,
+    total_venta: String((document.getElementById('pp-total')||{}).value||'').replace(/[^0-9]/g,'') }); } catch(e){ r = { ok:false, error:e.message }; }
+  if(!r || !r.ok){ alert('No se pudo guardar: ' + ((r&&r.error)||'error')); if(btn){ btn.disabled=false; btn.textContent='Guardar'; } return; }
+  document.getElementById('panelPlazo').remove();
+  try { _cerrarCotModal(); } catch(e){}
+  alert('Guardado. Pago esperado el ' + _dmyISO(o.vence) + '.');
+  try { window.__VENTASMES_DATA = null; } catch(e){}
+  try { if(document.getElementById('listMisCot')) cargarMisCotizaciones(true); } catch(e){}
+}
 function _rpCerrar(){ var o=document.getElementById('panelRegPago'); if(o) o.remove(); }
 function _rpValidar(){
   var v = Number(String((document.getElementById('rp-monto')||{}).value||'').replace(/[^0-9]/g,''));
@@ -15447,6 +15776,8 @@ function _rpValidar(){
 async function guardarRegistroPago(){
   var monto = String((document.getElementById('rp-monto')||{}).value||'').replace(/[^0-9]/g,'');
   if(!monto){ alert('Escribe el monto de este pago.'); return; }
+  var _cp = _buscarCotPorNum(window.__rpNum);
+  if(_cp && _cp.pagos_info && _cp.pagos_info.despues && !window.__vcImgTransf){ alert('Adjunta el comprobante de pago.'); return; }
   var btn = document.getElementById('rp-enviar'); if(btn){ btn.disabled = true; btn.textContent = 'Guardando…'; }
   var r;
   try {
@@ -15462,89 +15793,39 @@ async function guardarRegistroPago(){
   _rpCerrar();
   try { _cerrarCotModal(); } catch(e){}
   alert('Pago ' + r.n_pago + ' guardado y avisado a Finanzas.\n\n' + (r.completa ? 'La venta quedó PAGADA COMPLETA.' : 'Queda pendiente: $' + Number(r.saldo||0).toLocaleString('es-CL') + '.'));
+  try { pintarExigirDash(true); } catch(e){}
   try { window.__VENTASMES_DATA = null; if(document.getElementById('ventasMesBody') && document.getElementById('ventasMesBody').offsetParent) cargarVentasMes(true); } catch(e){}
   try { if(document.getElementById('listMisCot')) cargarMisCotizaciones(true); } catch(e){}
 }
 async function guardarCierreVenta(){
-  var noViarly = (document.getElementById('vc-no-viarly')||{}).checked;
-  var dir = (document.getElementById('vc-direccion')||{}).value || '';
-  // Monto obligatorio SIEMPRE (también en venta tardía): lo trae la cotización, pero no se guarda vacío.
-  var _montoVal = String((document.getElementById('vc-monto')||{}).value||'').replace(/[^0-9]/g,'');
-  if(!_montoVal){ alert('El monto recibido es obligatorio. Lo trae la cotización; revísalo si hace falta.'); var _m=document.getElementById('vc-monto'); if(_m) _m.focus(); return; }
-  var _esLicit = _vcEsLicit();
-  var _licPct = String((document.getElementById('vc-licit-pct')||{}).value||'').replace('%','').trim();
-  var _licNom = String((document.getElementById('vc-licit-nombre')||{}).value||'').trim();
-  if(_esLicit){
-    var _lp = parseFloat(_licPct.replace(',','.'));
-    if(!(_lp > 0 && _lp <= 100)){ alert('Escribe el porcentaje de comisión que te corresponde en esta licitación (ej: 2).'); var _e1=document.getElementById('vc-licit-pct'); if(_e1) _e1.focus(); return; }
-    if(!_licNom){ alert('Escribe el nombre de quien trabajó la licitación.'); var _e2=document.getElementById('vc-licit-nombre'); if(_e2) _e2.focus(); return; }
-    var _cl = _vcCostosLicit();
-    if(!_cl.length || _cl.some(function(x){ return !x.producto || !x.cantidad || !x.costo_unit; })){
-      alert('Completa el costo de compra de cada producto: nombre, cantidad y costo neto por unidad.'); return;
-    }
-  }
-  if(!window.__vcImgOC){ alert('Sube la orden de compra del cliente. Es obligatoria para informar la venta.'); return; }
-  if(!window.__vcPdfCot){ alert('Sube el PDF de la cotización que le enviaste al cliente.'); return; }
-  var _tipoPago = _vcTipoPago();
-  var _totalVenta = String((document.getElementById('vc-total-venta')||{}).value||'').replace(/[^0-9]/g,'');
-  if(_tipoPago==='parcial' && (!_totalVenta || Number(_montoVal) >= Number(_totalVenta))){
-    alert('En un pago parcial, el monto de este pago tiene que ser menor que el total de la venta. Revisa los dos montos.'); return;
-  }
-  var _motivo = String((document.getElementById('vc-motivo')||{}).value||'').trim();
-  if(_tipoPago==='parcial' && window.__vcTotalCot > 0 && Number(_totalVenta) !== Number(window.__vcTotalCot) && !_motivo){
-    alert('El total de la venta no coincide con el de la cotización ($' + Number(window.__vcTotalCot).toLocaleString('es-CL') + '). Escribe el motivo de la diferencia.'); var _em=document.getElementById('vc-motivo'); if(_em) _em.focus(); return;
-  }
-  if(!noViarly && dir.trim().length < 4){ alert('La dirección de despacho es obligatoria.'); return; }
-  var btn = document.getElementById('vc-enviar'); if(btn){ btn.disabled = true; btn.textContent = 'Enviando…'; }
-  var docSel = document.querySelector('input[name="vc-doc"]:checked');
-  var quiereEtq = (document.getElementById('vc-etiquetas')||{}).checked || false;
-  var payload = {
-    solicitante: USUARIO, num: window.__vcNum, contacto_id: (window.__vcContacto||{}).id || '',
-    cliente: (window.__vcContacto||{}).nombre || '', institucion: (window.__vcContacto||{}).institucion || '',
-    fecha_venta: (document.getElementById('vc-fecha-venta')||{}).value || '',
-    monto_recibido: _montoVal,
-    tipo_pago: _tipoPago,
-    licitacion: _esLicit,
-    pct_comision_licitacion: _esLicit ? _licPct : '',
-    licitador: _esLicit ? _licNom : '',
-    costos_licitacion: _esLicit ? _vcCostosLicit() : [],
-    pdf_cotizacion: window.__vcPdfCot || null,
-    total_venta: _tipoPago==='parcial' ? _totalVenta : '',
-    motivo_diferencia: (_tipoPago==='parcial' && window.__vcTotalCot > 0 && Number(_totalVenta) !== Number(window.__vcTotalCot)) ? _motivo : '',
-    documento: docSel ? docSel.value : 'Factura',
-    forma_envio: (document.getElementById('vc-forma')||{}).value || '',
-    costo_envio: String((document.getElementById('vc-costo-envio')||{}).value||'').replace(/[^0-9]/g,''),
-    direccion_despacho: noViarly ? (dir.trim() || '—') : dir.trim(),
-    no_informar_viarly: noViarly,
-    productos: (window.__vcContacto||{}).__productos || '',
-    solicita_etiquetas: quiereEtq,
-    etiqueta: quiereEtq ? {
-      nombre: (document.getElementById('vc-et-nombre')||{}).value||'', rut: (document.getElementById('vc-et-rut')||{}).value||'',
-      correo: (document.getElementById('vc-et-correo')||{}).value||'', referencias: (document.getElementById('vc-et-refs')||{}).value||'',
-      producto: (document.getElementById('vc-et-producto')||{}).value||'',
-      total: (document.getElementById('vc-et-total')||{}).value||'', monto_producto: (document.getElementById('vc-et-producto-monto')||{}).value||'', monto_envio: (document.getElementById('vc-et-envio')||{}).value||'',
-      documento: docSel ? docSel.value : 'Factura', direccion: dir.trim()
-    } : null,
-    imagen_oc: window.__vcImgOC || null, imagen_transferencia: window.__vcImgTransf || null
-  };
+  var falta = _vcFalta(); if(falta){ alert('Falta ' + falta + '.'); return; }
+  var g = function(id){ return String((document.getElementById('vc-'+id)||{}).value||'').trim(); }, num0 = function(v){ return String(v||'').replace(/[^0-9]/g,''); };
+  var tipo = _vcTipoPago(), pd = tipo==='despues' ? _pdLeer('vc') : null, total = _vcTotal(), noViarly = !!(document.getElementById('vc-no-viarly')||{}).checked, lic = _vcEsLicit(), etq = !!(document.getElementById('vc-etiquetas')||{}).checked, C = window.__vcContacto||{}, doc = _vcR('doc')||'Factura', dir = g('direccion');
+  if(etq) _vcAutollenarEtiqueta();
+  var btn = document.getElementById('vc-enviar'); btn.dataset.ocupado = '1'; btn.disabled = true; btn.textContent = 'Guardando…';
+  var libre = function(){ delete btn.dataset.ocupado; btn.textContent = 'Guardar venta'; _vcChk(); };
+  var payload = { solicitante: USUARIO, num: window.__vcNum, contacto_id: C.id||'', cliente: C.nombre||'', institucion: C.institucion||'', fecha_venta: g('fecha-venta') || _hoyISO(),
+    monto_recibido: tipo==='despues' ? '0' : tipo==='parcial' ? num0(g('monto')) : String(total), tipo_pago: tipo, total_venta: tipo==='completo' ? '' : String(total), oc_emitida: _vcR('ocsi')==='si',
+    licitacion: lic, pct_comision_licitacion: lic ? g('licit-pct').replace('%','').trim() : '', licitador: lic ? g('licit-nombre') : '', costos_licitacion: lic ? _vcCostosLicit() : [],
+    pdf_cotizacion: window.__vcPdfCot||null, motivo_diferencia: '', documento: doc, forma_envio: g('forma'), costo_envio: num0(g('costo-envio')), direccion_despacho: dir || '—', productos: C.__productos||'', solicita_etiquetas: etq,
+    etiqueta: etq ? { nombre:g('et-nombre'), rut:g('et-rut'), correo:g('et-correo'), referencias:g('et-refs'), producto:g('et-producto'), total:g('et-total'), monto_producto:g('et-producto-monto'), monto_envio:g('et-envio'), documento:doc, direccion:dir } : null,
+    imagen_oc: _vcR('ocsi')==='si' ? window.__vcImgOC : null, imagen_transferencia: tipo==='despues' ? null : window.__vcImgTransf||null };
+  if(noViarly) payload.no_informar_viarly = true;
+  if(pd){ payload.credito = pd.credito; payload.pago_informado = pd.informado; payload.recepcion = pd.recepcion; payload.enviado = pd.enviado; payload.vence = pd.vence; payload.nota_pago = pd.nota; }
   try {
     var r = await fetchAPI('crm_venta_cerrar', payload);
-    if(!r || !r.ok){ alert('No se pudo enviar a Finanzas: ' + ((r&&r.error)||'error')); if(btn){ btn.disabled=false; btn.textContent='Enviar a Finanzas'; } return; }
-    // Fecha de la venta elegida → fija el mes en que cuenta la venta (re-estampa la fecha de cierre).
-    var _fv = (document.getElementById('vc-fecha-venta')||{}).value || _hoyISO();
-    var _rg = null; try{ _rg = await fetchAPI('crm_marcar_cotizacion', { solicitante:USUARIO, num: window.__vcNum, estado:'Ganada', fecha_ganada:_fv }); }catch(e){}
-    if(!_rg || !_rg.ok){ alert('La venta se guardó, pero la cotización no quedó marcada como ganada: ' + ((_rg&&_rg.error)||'error') + '. Avísale a Rayen.'); }
+    if(!r || !r.ok){ alert('No se pudo guardar: ' + ((r&&r.error)||'error')); return libre(); }
+    var rg = null; try { rg = await fetchAPI('crm_marcar_cotizacion', { solicitante:USUARIO, num:window.__vcNum, estado:'Ganada', fecha_ganada:payload.fecha_venta }); } catch(e){}
+    if(!rg || !rg.ok) alert('La venta se guardó, pero la cotización no quedó marcada como ganada: ' + ((rg&&rg.error)||'error') + '. Avísale a Rayen.');
     try { Object.keys(localStorage).forEach(function(k){ if(k.indexOf('crm_perfil_')===0||k.indexOf('crm_kpis_cache')===0||k.indexOf('crm_dash')===0) localStorage.removeItem(k); }); } catch(e){}
     try { if(document.getElementById('listMisCot')) cargarMisCotizaciones(true); } catch(e){}
     _vcCerrar();
-    try { celebrarVenta(Number(payload.monto_recibido) || window.__vcTotalCot || 0); } catch(e){}
-    alert((noViarly
-      ? 'Venta registrada como ganada.\n\nNO se avisó a Viarly (la venta ya estaba procesada). Te llegó el correo a ti con la nota.'
-      : 'Venta guardada y enviada a Finanzas (correo automático a Viarly y Rayen' + (quiereEtq ? ', y etiquetas a Melanie' : '') + ').\n\nSi quieres, manda también los WhatsApp con los botones del panel.')
-      + (_tipoPago==='parcial' ? '\n\nPAGO PARCIAL: queda pendiente $' + (Number(_totalVenta) - Number(_montoVal)).toLocaleString('es-CL') + '. Cuando llegue el siguiente pago, abre la cotización y usa «Registrar siguiente pago».' : ''));
-    try { window.__VENTASMES_DATA = null; } catch(e){}
-    var cid = (window.__vcContacto||{}).id; if(cid) abrirFichaModal(cid, true);
-  } catch(e){ alert('Error: ' + e.message); if(btn){ btn.disabled=false; btn.textContent='Enviar a Finanzas'; } }
+    try { celebrarVenta(total); } catch(e){}
+    alert(noViarly ? 'Venta registrada, sin avisar a Viarly.' : 'Venta guardada y avisada a Finanzas.' + (etq ? ' Las etiquetas se le pidieron a Melanie.' : '') +
+      '\n\nAhora:\n1. Pide los productos en la planilla de bodega, con el número ' + window.__vcNum + ' y los mismos productos.' + (payload.fecha_venta >= '2027-01-01' ? '\n2. Cuando emitan la factura, súbela aquí. Sin factura no se despacha ni se calcula tu comisión.' : '') + (tipo==='despues' ? '\n\nPago esperado el ' + _dmyISO(pd.vence) + '.' : ''));
+    try { window.__VENTASMES_DATA = null; pintarExigirDash(true); } catch(e){}
+    if(C.id) abrirFichaModal(C.id, true);
+  } catch(e){ alert('Error: ' + e.message); libre(); }
 }
 
 // ════════════════════════════════════════════════════════════════════════════
